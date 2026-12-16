@@ -590,7 +590,7 @@ def test_a_build_reports_building_switching_and_its_switch_as_the_last_update(mo
                         lambda **k: SimpleNamespace(effective="beside", declared="beside"))
     steps = {}
 
-    async def copying(graph_id, ps_, graph, state, policy_, noop):
+    async def copying(graph_id, ps_, graph, state, policy_, noop, **_kw):
         update = projection._PASS_UPDATE.get()
         steps["copying"] = (update.phase, update.total, update.target_seq)
         update.hold()                                  # as _build_copy does once copied
@@ -605,7 +605,7 @@ def test_a_build_reports_building_switching_and_its_switch_as_the_last_update(mo
         update.finish(published=True, counted=False)   # as _build_switch does once switched
         return {"projected": 5, "applied": 0, "noop": False, "switched": True}
 
-    async def waiting(*a):
+    async def waiting(*a, **_kw):
         return {"projected": 5, "applied": 0, "noop": True, "skipped": "build_waiting"}
 
     monkeypatch.setattr(proj, "_build_queued", copying)

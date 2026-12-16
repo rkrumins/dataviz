@@ -550,6 +550,18 @@ async def load_method() -> str:
     return method if method in bulk_load.METHODS else "merge"
 
 
+async def bulk_thresholds(workspace_id: Optional[str],
+                          data_source_id: Optional[str]) -> Tuple[int, int]:
+    """``(updates.bulkAboveItems, updates.bulkAbovePct)`` in force for a graph, as saved now: its
+    own values (named by its data source), else its workspace's, else the platform's."""
+    from backend.app.services.settings import effective as settings_now
+
+    await settings_now.refresh()
+    at = {"workspace_id": workspace_id, "graph_id": data_source_id}
+    return (int(settings_now.value("updates.bulkAboveItems", **at)),
+            int(settings_now.value("updates.bulkAbovePct", **at)))
+
+
 async def _load_refused(client) -> Optional[int]:
     """The version a load was refused for, as the key's metadata records it."""
     try:
@@ -615,8 +627,11 @@ _CURSOR_CLEAR = ("MATCH (m:_GVProjMeta) "
 _SUMMARIES_PAGE = ("MATCH (a)-[r:AGGREGATED]->(b) WHERE id(a) >= $lo AND id(a) < $hi "
                    "RETURN labels(a)[0], a.urn, labels(b)[0], b.urn, properties(r)")
 _SUMMARY_MARKERS = (("_AggMeta", "singleton"), ("_GVRollupMeta", "meta"))
-_SUMMARIES_CLEAR = "MATCH ()-[r:AGGREGATED]->() WITH r LIMIT $k DELETE r"
-_SUMMARIES_ANY = "MATCH ()-[r:AGGREGATED]->() RETURN 1 LIMIT 1"
+_SUMMARIES_CLEAR = "MATCH ()-[r:AGGREGATED]->() WITH r LIMIT $k DELETE r RETURN count(r)"
+#: A read through one node's relationships, sent to a build's key before readers are switched to it
+#: (``_build_switch``): the first such read of a key after it is loaded is the slow one (0.1 s at
+#: 1M + 1M, measured), and readers that come to it together would each wait for it (0.3 s).
+_SETTLE = "MATCH (n) WITH n LIMIT 1 OPTIONAL MATCH (n)-[r]->(m) RETURN count(m)"
 #: Which build's seed from Postgres a build's key holds whole, on its marker node: a key lost since,
 #: or made again empty by a later write (``GRAPH.QUERY`` makes a missing key), holds none.
 _SEED_DONE_WRITE = "MERGE (m:_GVProjMeta {id: 'meta'}) SET m.seedOf = $build"
@@ -1477,7 +1492,8 @@ class FalkorProjector:
     async def loads_in_bulk(self, graph_id: str) -> bool:
         """Whether the graph's next pass would load its key in bulk in the versioning worker,
         whose projector does (``bulk_loads``): a web process leaves that pass to the worker
-        rather than merge the whole version itself."""
+        rather than merge the whole version itself. So does a reload in bulk beside its key that
+        has not been loaded yet (``candidates.is_bulk``, queued or seeding)."""
         if await load_method() == "merge":
             return False
         async with self._session() as s:
@@ -1485,6 +1501,9 @@ class FalkorProjector:
             graph = await s.get(GraphORM, graph_id)
         if ps is None or graph is None:
             return False
+        build = getattr(ps, "candidate_state", None)
+        if candidates.is_bulk(build) and build.get("step") in ("queued", "seeding"):
+            return True
         return _may_load(owned=bool(ps.owns_falkor_graph), from_seq=ps.projected_commit_seq,
                          to_seq=max(ps.target_commit_seq, graph.main_head_commit_seq),
                          holds=getattr(ps, "served_commit_seq", None),
@@ -1878,8 +1897,9 @@ class FalkorProjector:
         project, counted no further than that. A first seed or a rebuild never is, nor a graph
         building a new version beside its key, nor a window its read mode builds beside (Keep
         serving, switch when ready in force — New-version builds on, a platform copy — and larger
-        than ``buildAboveRows``): a build's copy and catch-up are the worker's. A graph this
-        cannot read is left to the pass to judge."""
+        than ``buildAboveRows``): a build's copy and catch-up are the worker's. Nor, while loads
+        are in bulk, is a window as large as the graph's ``updates.bulkAboveItems``, which the
+        worker may reload in bulk. A graph this cannot read is left to the pass to judge."""
         limit = config.PROJECTION_INLINE_MAX_ROWS if limit is None else limit
         policy = await build_policy.resolve()
         async with self._session() as s:
@@ -1894,6 +1914,10 @@ class FalkorProjector:
                     platform_copy=bool(ps.owns_falkor_graph),
                     own=getattr(ps, "read_mode", None)).effective == "beside":
                 limit = min(limit, int(policy["buildAboveRows"]))
+            if await load_method() != "merge":
+                at_least, _share = await bulk_thresholds(graph.workspace_id,
+                                                         graph.data_source_id)
+                limit = min(limit, at_least - 1)
             from_seq = ps.projected_commit_seq
             to_seq = max(ps.target_commit_seq, graph.main_head_commit_seq)
             if from_seq >= to_seq:
@@ -2065,14 +2089,16 @@ class FalkorProjector:
 
         A graph that reads ``beside`` (``buildForRebuilds`` on), on a key the platform owns and
         serving, has the rebuild built beside its key instead (``record_rebuild``): its readers
-        keep the version they have, and its last error says why, until the switch. When it
-        cannot be asked for, the rebuild is made in place, as here."""
+        keep the version they have, and its last error says why, until the switch. So does a
+        graph that reads anything but ``beside``, on such a key, while loads are in bulk: its
+        rebuild is reloaded in bulk beside its key. When it cannot be asked for, the rebuild is
+        made in place, as here."""
         from backend.app.jobs.metrics import increment
         try:
             beside = await self._svc.record_rebuild(
                 graph_id, epoch=mine, policy=await build_policy.resolve(),
                 switch_on=await build_policy.switch_state(), cause=cause, why=reason,
-                summaries_moved=summaries_moved)
+                summaries_moved=summaries_moved, loads_bulk=await load_method() != "merge")
         except Exception:                                # pragma: no cover - infra
             logger.warning("projection of %s: a rebuild beside its key could not be asked for; "
                            "it is rebuilt in place", graph_id, exc_info=True)
@@ -2219,7 +2245,8 @@ class FalkorProjector:
         # part-written in place, is written here as it always was.
         if (from_seq > 0 and owned and idle and not window_in_flight and not may_load
                 and await self._queue_build(graph_id, graph, own_mode, seen_epoch, name,
-                                            provider_id, from_seq, to_seq)):
+                                            provider_id, from_seq, to_seq,
+                                            quarantined=quarantine_next_at is not None)):
             return await self._advance_candidate(graph_id)
         if (from_seq == 0 and to_seq > 1 and owned and ps.status == "idle"
                 and await residency_policy.switch_state() is not False):
@@ -2706,56 +2733,97 @@ class FalkorProjector:
 
     async def _queue_build(self, graph_id: str, row: GraphORM, own_mode: Optional[str],
                            epoch: int, serving: str, provider_id: Optional[str], from_seq: int,
-                           to_seq: int) -> bool:
+                           to_seq: int, *, quarantined: bool = False) -> bool:
         """Ask for the window ``(from_seq, to_seq]`` to be built beside the serving key, when the
-        graph wants that (``candidates.wanted``: Keep serving, switch when ready is in force for
-        it — ``row``, its graph's row, in its workspace's settings; ``own_mode``, the mode its
-        projection state holds — New-version builds is on, and the window holds more version rows
-        than ``buildAboveRows``, counted no further). Its key is the platform's: the pass asks
-        only then. True once recorded, fenced on the pass's ``epoch``; the build's key keeps the
-        serving key's hash tag (``keymigrate.build_key``). A graph that must keep its key
-        (:meth:`_keeps_its_key`: the switch would leave its dedicated summaries, or other data
-        sources reading it, behind) has the window written in place instead."""
+        graph wants that, one of two ways:
+
+        - reloaded in bulk (``candidates`` mode ``bulk``), in any read mode: by a projector that
+          loads (``bulk_loads``, ``updates.loadMethod`` not merge), with nothing quarantined to
+          retry, once the window's version rows reach both ``updates.bulkAboveItems`` and
+          ``updates.bulkAbovePct`` of the serving key's nodes and relationships
+          (``candidates.bulk_need``, the graph's own values first) — counted no further, and the
+          key's size read only once they reach the first;
+        - built (``candidates.wanted``): Keep serving, switch when ready is in force for it
+          (``row``, its graph's row, in its workspace's settings; ``own_mode``, the mode its
+          projection state holds), New-version builds is on, and the window holds more version
+          rows than ``buildAboveRows``.
+
+        Its key is the platform's: the pass asks only then. True once recorded, fenced on the pass's
+        ``epoch``; the build's key keeps the serving key's hash tag (``keymigrate.build_key``). A
+        graph that must keep its key (:meth:`_keeps_its_key`: the switch would leave its dedicated
+        summaries, or other data sources reading it, behind) has the window written in place
+        instead."""
         policy = await build_policy.resolve()
         read_mode = build_policy.read_mode_for(
             workspace_id=row.workspace_id, data_source_id=row.data_source_id, platform_copy=True,
             own=own_mode).effective
-        if read_mode != "beside":
-            return False
-        switch_on = await build_policy.switch_state()
-        if switch_on is not True:
-            return False
+        switch_on = await build_policy.switch_state() if read_mode == "beside" else None
+        beside = read_mode == "beside" and switch_on is True
         above = int(policy["buildAboveRows"])
+        at_least = share = None
+        if not quarantined and await self._load_method() != "merge":
+            at_least, share = await bulk_thresholds(row.workspace_id, row.data_source_id)
+        if not beside and at_least is None:
+            return False
+        upto = max(above + 1 if beside else 0, at_least or 0)
+        rows = await self._rows_upto(graph_id, from_seq, to_seq, upto)
+        need = None
+        if at_least is not None and rows >= at_least:
+            try:
+                nodes, edges = await self._falkor_counts(
+                    await self._graph_client(serving, provider_id), True)
+            except Exception:                            # noqa: BLE001 — merged, as before
+                logger.warning("projection of %s: the size of '%s' could not be read; the window "
+                               "is not reloaded in bulk", graph_id, serving, exc_info=True)
+            else:
+                need = candidates.bulk_need(int(nodes) + int(edges), at_least=at_least,
+                                            share_pct=share)
+                if need > upto:
+                    rows = await self._rows_upto(graph_id, from_seq, to_seq, need)
+        bulk = need is not None and rows >= need
+        if not bulk and not candidates.wanted(read_mode=read_mode, switch_on=switch_on,
+                                              owned=True, rows=rows, above=above):
+            return False
         async with self._session() as s:
-            main_id = await self._svc._main_branch_id(s, graph_id)
-            rows = 0
-            for model in (NodeVersionORM, EdgeVersionORM):
-                rows += (await s.execute(select(func.count()).select_from(
-                    select(model.id).where(
-                        model.graph_id == graph_id, model.branch_id == main_id,
-                        model.commit_seq > from_seq, model.commit_seq <= to_seq)
-                    .limit(above + 1).subquery()))).scalar_one()
             ps = await s.get(ProjectionStateORM, graph_id)
             graph = await s.get(GraphORM, graph_id)
             retired = (ps.retired_keys or []) if ps is not None else []
-        if not candidates.wanted(read_mode=read_mode, switch_on=switch_on, owned=True,
-                                 rows=rows, above=above):
-            return False
         kept = await self._keeps_its_key(ps, graph)
         if kept:
             logger.info("projection of %s: the window (%d, %d] is written in place, as %s",
                         graph_id, from_seq, to_seq, kept)
             return False
         name = keymigrate.build_key(serving, {serving, *(e.get("name") for e in retired)})
-        state = candidates.new_state("window", now=_now(), rows=rows)
+        state = candidates.new_state("window", now=_now(), rows=rows, bulk=bulk)
         if not await self._svc.record_candidate(graph_id, epoch=epoch, name=name,
                                                 provider=provider_id, state=state):
             return False
         from backend.app.jobs.metrics import increment
         increment("graphver_builds_total", step="queued")
-        logger.info("projection of %s: the window (%d, %d], more than %d rows, is built beside "
-                    "'%s' in '%s'", graph_id, from_seq, to_seq, above, serving, name)
+        if bulk:
+            logger.info("projection of %s: the window (%d, %d], %d rows or more of %d needed, is "
+                        "reloaded in bulk beside '%s' in '%s'", graph_id, from_seq, to_seq, rows,
+                        need, serving, name)
+        else:
+            logger.info("projection of %s: the window (%d, %d], more than %d rows, is built beside "
+                        "'%s' in '%s'", graph_id, from_seq, to_seq, above, serving, name)
         return True
+
+    async def _rows_upto(self, graph_id: str, from_seq: int, to_seq: int, upto: int) -> int:
+        """How many version rows main's window ``(from_seq, to_seq]`` holds, nodes and edges,
+        counted no further than ``upto``."""
+        rows = 0
+        async with self._session() as s:
+            main_id = await self._svc._main_branch_id(s, graph_id)
+            for model in (NodeVersionORM, EdgeVersionORM):
+                if rows >= upto:
+                    break
+                rows += (await s.execute(select(func.count()).select_from(
+                    select(model.id).where(
+                        model.graph_id == graph_id, model.branch_id == main_id,
+                        model.commit_seq > from_seq, model.commit_seq <= to_seq)
+                    .limit(upto - rows).subquery()))).scalar_one()
+        return rows
 
     async def _advance_candidate(self, graph_id: str) -> Dict[str, object]:
         """Take a graph's build one step on (``candidates``: queued, copying, catching_up,
@@ -2764,7 +2832,11 @@ class FalkorProjector:
         ``buildMaxAttempts`` the build is dropped with its key, and the change is written into the
         serving key in place. Every write of a build is exact: nothing is held back
         (``_PASS_HELD``), a row that fails fails the attempt. Each step is fenced on the build
-        (``update_candidate``): one dropped or replaced meanwhile records nothing more."""
+        (``update_candidate``): one dropped or replaced meanwhile records nothing more.
+
+        A reload in bulk (``candidates.is_bulk``) is made whatever the graph's read mode, and its
+        first steps (queued, seeding: the load) are the worker's (``bulk_loads``): a web process
+        leaves them as they are and nudges the worker."""
         async with self._session() as s:
             ps = await s.get(ProjectionStateORM, graph_id)
             graph = await s.get(GraphORM, graph_id)
@@ -2779,15 +2851,27 @@ class FalkorProjector:
             return noop
         if state.get("retryAt") and state["retryAt"] > _now():
             return {**noop, "skipped": "build_backoff", "retryAt": state["retryAt"]}
+        bulk = candidates.is_bulk(state)
+        if bulk and step in ("queued", "seeding") and not self._bulk_loads:
+            # Its load is the worker's: a web process would merge the whole version instead.
+            await nudge_projection(graph_id)
+            return {**noop, "skipped": "build_left_to_worker"}
+        if bulk and step == "queued" and await self.check_liveness(graph_id=graph_id):
+            # Before a reload begins, the key that serves is checked as liveness checks it: a key
+            # that is gone (lost, and rebuilt before liveness saw it) holds nothing to serve, so
+            # its readers go to Postgres now rather than at the switch, minutes later at millions
+            # of entities. The next pass goes on from the row as the check left it.
+            return {**noop, "skipped": "liveness_reset"}
         policy = await build_policy.resolve()
         mode = build_policy.read_mode_for(
             workspace_id=graph.workspace_id, data_source_id=graph.data_source_id,
             platform_copy=bool(ps.owns_falkor_graph), own=getattr(ps, "read_mode", None))
-        if mode.effective != "beside" and not (
+        if not bulk and mode.effective != "beside" and not (
                 mode.declared == "beside" and await build_policy.switch_state() is None):
             # Its readers no longer switch when ready (another mode chosen, or New-version builds
             # turned off): the change is written in place, as the mode in force says, rather than
             # built on and switched to. A switch that can't be read is not off: the build goes on.
+            # A reload in bulk is made in any read mode.
             await self._drop_build(graph_id, build_id, f"the graph now reads {mode.effective}")
             return noop
         tried = int(state.get("attempts") or 0)
@@ -2812,7 +2896,8 @@ class FalkorProjector:
             if step in ("queued", "copying"):
                 # Found copying: its pod stopped mid-copy, or a later step failed and it starts
                 # again from a fresh copy. Either way it asks for room again first.
-                return await self._build_queued(graph_id, ps, graph, state, policy, noop)
+                return await self._build_queued(graph_id, ps, graph, state, policy, noop,
+                                                serves_beside=mode.effective == "beside")
             if step == "seeding":
                 return await self._build_seed(graph_id, ps, graph, state, policy, noop)
             if step == "catching_up":
@@ -2855,8 +2940,9 @@ class FalkorProjector:
                 # build seeded from Postgres is seeded again instead, in the key it has: the
                 # reconcile writes only what differs from the version it starts from, and its
                 # summaries are carried over again, so a failed catch-up is undone, not repeated.
+                # A reload in bulk is loaded again, from nothing.
                 again = ("queued" if step == "queued" else
-                         "seeding" if state.get("mode") == "reseed" else "copying")
+                         "seeding" if state.get("mode") in ("reseed", "bulk") else "copying")
                 restart = ({"seedPhase": "raw", "summariesAt": 0}
                            if again == "seeding" and step != "seeding" else {})
                 await self._svc.update_candidate(
@@ -2870,7 +2956,8 @@ class FalkorProjector:
             _PASS_BUILD.reset(build_token)
             building.discard(graph_id)
 
-    async def _build_queued(self, graph_id, ps, graph, state, policy, noop) -> Dict[str, object]:
+    async def _build_queued(self, graph_id, ps, graph, state, policy, noop, *,
+                            serves_beside: bool = True) -> Dict[str, object]:
         """A queued build makes its key as New-version builds' ``buildMode`` says:
 
         - ``copy``: ``GRAPH.COPY`` of the serving key once its node has room for a copy, reserved
@@ -2885,7 +2972,11 @@ class FalkorProjector:
 
         A rebuild or a move is always seeded: a rebuild does not trust the serving key, and a move's
         key is elsewhere. A rebuild of a graph that must keep its key (:meth:`_keeps_its_key`) is
-        made in place instead.
+        made in place instead. A reload in bulk is seeded too, by a load of main's head; it needs
+        no New-version builds, and is dropped before it begins once loads are no longer in bulk
+        (Merge as before) or, for a window, have failed as often as a load is tried
+        (``_LOAD_TRIES``). With no room for it, a graph that does not read Keep serving, switch when
+        ready (``serves_beside`` False) has it made in place at once, as before reloads.
 
         What an earlier attempt left under the build's name is dropped first, so it does not count
         against the room — not a move's key, which may hold the version the move goes back to, for
@@ -2900,8 +2991,16 @@ class FalkorProjector:
         from .cache_manager import _rollups_running
 
         build_id, reason = state["id"], state.get("reason")
-        mode = "reseed" if reason in ("rebuild", "move") else policy["buildMode"]
-        if state.get("step") == "queued" and await build_policy.switch_state() is False:
+        bulk = candidates.is_bulk(state)
+        made = "rebuilt in place" if reason == "rebuild" else "merged in place"
+        mode = "reseed" if bulk or reason in ("rebuild", "move") else policy["buildMode"]
+        if state.get("step") == "queued" and bulk:
+            if await self._load_method() == "merge":
+                raise _BuildRefused(f"Merge as before was chosen before the reload began: {made}")
+            tried = int(state.get("attempts") or 0)
+            if reason == "window" and tried >= _LOAD_TRIES:
+                raise _BuildRefused(f"its load failed {tried} times: {made}")
+        elif state.get("step") == "queued" and await build_policy.switch_state() is False:
             raise _BuildRefused("New-version builds was turned off before the build began")
         if reason == "rebuild":
             kept = await self._keeps_its_key(ps, graph)
@@ -2937,6 +3036,10 @@ class FalkorProjector:
             if seeded is not None:
                 return seeded
             why = refused if why is None else f"{why}; {refused}"
+        if no_room and bulk and not serves_beside:
+            # Its readers would keep a key that isn't brought up to date while it waits: the change
+            # is made in place, as it was before reloads.
+            raise _BuildRefused(f"{why}: {made}, as there is no room for a second copy")
         started_itself = (state.get("rebuild") or {}).get("cause") not in (None, "operator")
         if no_room and reason == "rebuild" and started_itself:
             # A rebuild the projector started on its own never waits for room: the graph would
@@ -3037,8 +3140,9 @@ class FalkorProjector:
                                 ) -> Tuple[Optional[Dict[str, object]], Optional[str]]:
         """Room for the build seeded from Postgres: a key of the graph's own on the master with the
         most room, admitted there as a load is and recorded — step ``seeding``, that key, and the
-        version the seed writes (``seedSeq``): the one the serving key holds whole, or a rebuild's
-        head, as it does not trust the serving key — under the capacity lock
+        version the seed writes (``seedSeq``): the one the serving key holds whole, or the head for
+        a rebuild, which does not trust the serving key, and for a reload in bulk, which loads it —
+        under the capacity lock
         (``residency.admit_build_seed``). A move's key is its own, on the provider it moves to:
         admitted there, its version taken on the seed's first pass, as for a move admitted with
         its request (:meth:`_build_seed`). ``(the seed's first pass, None)`` once recorded;
@@ -3049,10 +3153,11 @@ class FalkorProjector:
         from . import residency
 
         build_id, move = state["id"], state.get("reason") == "move"
+        bulk = candidates.is_bulk(state)
         provider = ps.candidate_provider if move else ps.falkor_provider
         seq, taken = None, ()
         if not move:
-            seq = (graph.main_head_commit_seq if state.get("rebuild")
+            seq = (graph.main_head_commit_seq if state.get("rebuild") or bulk
                    else await self._serving_whole(ps))
             keys = await falkor_graph_registry.list_graph_keys(provider)
             if keys is None:                             # cannot verify, never "free"
@@ -3062,7 +3167,8 @@ class FalkorProjector:
 
         async def record(key: str, master: Optional[str]) -> bool:
             return await self._svc.update_candidate(
-                graph_id, build_id, name=key, seq=0, mode="reseed", step="seeding",
+                graph_id, build_id, name=key, seq=0, mode="bulk" if bulk else "reseed",
+                step="seeding",
                 seedSeq=seq, seedPhase=None if move else "raw", summariesAt=0, master=master,
                 waiting=None, retryAt=None)
 
@@ -3097,16 +3203,24 @@ class FalkorProjector:
         A move's first pass (no ``seedSeq`` yet) takes its version — the one the serving key holds
         whole, or the head for a move that rebuilds too — and clears its key's cursor first: the
         key may be one the graph was on before (a move back), with another pass's cursor in it,
-        which this seed must not resume past what it never wrote."""
+        which this seed must not resume past what it never wrote.
+
+        A reload in bulk (``candidates.is_bulk``) seeds main's head by a load, its summaries carried
+        over leniently, as a rebuild's are, and owed to the batch job. A window's reload is a load
+        or nothing: loads no longer in bulk (Merge as before), a load refused, or loads failed as
+        often as one is tried (``_LOAD_TRIES``) drop it (``_BuildRefused``), and the window is
+        merged into the serving key in place, which already holds the rest of the graph."""
         from backend.app.jobs.metrics import increment, observe
 
         from .cache_manager import _rollups_running
 
         build_id = state["id"]
+        bulk = candidates.is_bulk(state)
+        reload = bulk and state.get("reason") == "window"
         name, provider = ps.candidate_graph_name, ps.candidate_provider
         client = await self._graph_client(name, provider)
         if state.get("seedSeq") is None:
-            seq = (graph.main_head_commit_seq if state.get("rebuild")
+            seq = (graph.main_head_commit_seq if state.get("rebuild") or bulk
                    else await self._serving_whole(ps))
             await _q(client, _CURSOR_CLEAR)
             if not await self._svc.update_candidate(graph_id, build_id, seedSeq=seq,
@@ -3125,13 +3239,19 @@ class FalkorProjector:
             found = await _read_cursor(client)
             level_map = await self._resolve_level_map(graph_id)
             method = await self._load_method()
+            tried = int(state.get("attempts") or 0)
+            if reload and method == "merge":
+                raise _BuildRefused("Merge as before was chosen before the reload was loaded: "
+                                    "merged in place")
+            if reload and tried >= _LOAD_TRIES:
+                raise _BuildRefused(f"its load failed {tried} times: merged in place")
             # The build's key serves no reader: it is loaded in bulk, unless a merge that took
             # over from a refused load is under way in it, or loads keep failing (the build's
             # attempts). The load reads main's head, at or past the seed's version: the catch-up
             # from that version writes again what the key already holds, which leaves it as it
             # is, and moves the summaries carried over below by every window since.
             loaded, noted = None, False                # noted: a refused load's note is in the key
-            if method != "merge" and int(state.get("attempts") or 0) < _LOAD_TRIES:
+            if method != "merge" and tried < _LOAD_TRIES:
                 if _resumes(found, 0, seq) and await _load_refused(client) == found[1]:
                     noted = True                       # the merge a refused load began, carried on
                 elif not _take_load_slot():
@@ -3146,6 +3266,8 @@ class FalkorProjector:
                                                          retryAt=None)
                     loaded, _note = await self._load(client, graph_id, main_id, name, provider,
                                                      method, level_map)
+                    if loaded is None and reload:      # refused: the window, merged in place
+                        raise _BuildRefused(f"its load was refused ({_note}): merged in place")
                     if loaded is None:                 # refused: merged as before, from nothing
                         found, noted = None, True
                         await _q(client, _LOAD_REFUSED_WRITE, params={"to": seq})
@@ -3192,7 +3314,7 @@ class FalkorProjector:
             await self._svc.update_candidate(graph_id, build_id, summariesAt=0,
                                              summariesSince=since, waiting=None)
         carried = await self._copy_summaries(graph_id, build_id, ps, client, after, deadline,
-                                             lenient=bool(state.get("rebuild")))
+                                             lenient=bool(state.get("rebuild")) or bulk)
         stale = bool(state.get("rollupsStale")) or carried is None
         if await _rollups_ran_since(graph.data_source_id, since):
             # A summaries job met the copy: the serving key's summaries may have changed under it.
@@ -3220,12 +3342,18 @@ class FalkorProjector:
 
     async def _clear_summaries(self, client) -> None:
         """A build's key without lineage summaries, before the serving key's are carried over:
-        its cells a page at a time, then their markers."""
-        while True:
-            await _q(client, _SUMMARIES_CLEAR, params={"k": _HUB_PAGE})
-            res = await _q(client, _SUMMARIES_ANY, timeout_ms=_READ_TIMEOUT_MS, read_only=True)
-            if not (getattr(res, "result_set", None) or []):
-                break
+        its cells a page at a time, then their markers. Looking for a cell that isn't there reads
+        every node of the key (FalkorDB traverses from each: about 4 s a million nodes), so a key
+        that has never held one (no ``AGGREGATED`` type listed: one loaded or seeded afresh) isn't
+        looked at, and a page that deletes fewer cells than it may is the last."""
+        res = await _q(client, "CALL db.relationshipTypes()", timeout_ms=_READ_TIMEOUT_MS,
+                       read_only=True)
+        if "AGGREGATED" in {str(row[0]) for row in (getattr(res, "result_set", None) or [])}:
+            while True:
+                res = await _q(client, _SUMMARIES_CLEAR, params={"k": _HUB_PAGE})
+                rows = getattr(res, "result_set", None) or []
+                if not rows or int(rows[0][0] or 0) < _HUB_PAGE:
+                    break
         for label, _ident in _SUMMARY_MARKERS:
             await _q(client, f"MATCH (m:{label}) DELETE m")
 
@@ -3386,7 +3514,8 @@ class FalkorProjector:
     async def _build_switch(self, graph_id, ps, graph, state, policy, noop) -> Dict[str, object]:
         """Switch readers to the build: once it holds the head (checked against Postgres: its
         node and edge counts), or is within ``flipMaxLagRows`` rows of it, the rest then written
-        into it in place right after, by the next pass. One transaction
+        into it in place right after, by the next pass. Its key is read once through its
+        relationships first (``_SETTLE``), so readers don't wait on that first read. One transaction
         (``switch_to_candidate``); the key that served until now is retired after
         ``retireGraceSecs``. Then, as a publish's tail, every reader's caches of the old key
         are dropped, and summaries a catch-up could not move are handed to the batch job."""
@@ -3411,6 +3540,7 @@ class FalkorProjector:
             if tuple(held) != tuple(expected):
                 raise RuntimeError(f"the build's key holds {tuple(held)} nodes and edges, main "
                                    f"{tuple(expected)}")
+        await _q(client, _SETTLE, timeout_ms=_READ_TIMEOUT_MS, read_only=True)
         old = ps.falkor_graph_name
         stale = bool(state.get("rollupsStale"))
         if not stale and state.get("reason") != "window" and state.get("summariesTakenAt"):
@@ -3469,7 +3599,7 @@ class FalkorProjector:
             logger.warning("build %s of %s dropped (%s): %s", build_id, graph_id, took, why)
             await nudge_projection(graph_id)
 
-    async def check_liveness(self) -> List[Dict[str, object]]:
+    async def check_liveness(self, graph_id: Optional[str] = None) -> List[Dict[str, object]]:
         """Lower the watermark of every idle graph whose FalkorDB key lost what the watermark says
         it holds (:func:`liveness_reset_to`), so the poll reseeds it or re-applies the lost window
         instead of reads being served from it. Graphs at genesis, tombstoned or still being
@@ -3478,7 +3608,8 @@ class FalkorProjector:
         alone.
         Each reset is fenced like a pass: it lands only while the row's epoch and watermark are
         still the ones read. A key that holds what it should is also checked for a summaries
-        build (:meth:`_ask_for_first_summaries`). Returns the resets."""
+        build (:meth:`_ask_for_first_summaries`). Returns the resets. With ``graph_id``, that
+        graph only (a reload's first step, ``_advance_candidate``)."""
         async with self._session() as s:
             rows = (await s.execute(
                 select(ProjectionStateORM.graph_id, ProjectionStateORM.falkor_graph_name,
@@ -3498,6 +3629,7 @@ class FalkorProjector:
                     GraphORM.deleted_at.is_(None),
                     ~select(1).where(*bootstrap_unfinished(ProjectionStateORM.graph_id))
                     .correlate(ProjectionStateORM).exists(),
+                    *([ProjectionStateORM.graph_id == graph_id] if graph_id is not None else []),
                 )
             )).all()
         sem = asyncio.Semaphore(config.PROJECTION_CONCURRENCY)
@@ -3556,7 +3688,8 @@ class FalkorProjector:
             return {"graph_id": gid, "projected": projected, "reset_to": to_seq, "reason": reason}
 
         done = await asyncio.gather(*[_one(*r) for r in rows])
-        await self._ask_again_for_summaries()
+        if graph_id is None:
+            await self._ask_again_for_summaries()
         return [d for d in done if d is not None]
 
     async def _ask_again_for_summaries(self) -> None:

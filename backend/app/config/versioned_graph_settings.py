@@ -148,6 +148,8 @@ _PWG_SYSTEM = {"platform": "system_admin", "workspace": "system_admin", "graph":
 _BUILDS_ON = (Requirement(feature="candidateKeysEnabled", why="switch_off"),)
 _RESIDENCY_ON = (Requirement(feature="residencyEnabled", why="switch_off"),)
 _GUARD_ON = (Requirement(setting="imports.replaceGuard", one_of=(True,), why="guard_off"),)
+_LOADS_IN_BULK = (Requirement(setting="updates.loadMethod", one_of=("bulk_then_cypher", "bulk", "cypher"),
+                              why="not_used_by_load_method"),)
 
 _NEXT_READ = ("next_read", "The next read of each graph. A save reaches every process within seconds.")
 _NEXT_WRITE = ("next_write", "The next write, once the worker reads its settings again, which it does "
@@ -305,6 +307,15 @@ def _rec_reads_graph(values, facts):
 # ---------------------------------------------------------------------------------------------
 # Examples, rendered with the values in force
 # ---------------------------------------------------------------------------------------------
+
+def _ex_bulk_above(values, facts):
+    pct, least = _v(values, "updates.bulkAbovePct"), _v(values, "updates.bulkAboveItems")
+    if pct is None or least is None:
+        return ""
+    need = max(int(least), -(-1_000_000 * int(pct) // 100))
+    return (f"A graph of 1,000,000 items is reloaded in bulk when one update changes {need:,} or "
+            f"more of them; a smaller update is merged in.")
+
 
 def _ex_read_mode(values, facts):
     mode = _v(values, "reads.mode")
@@ -1343,6 +1354,130 @@ _UPDATES = (
                 "failure."),
             aliases=("bulk load", "GRAPH.BULK", "Cypher", "hydration", "load method",
                      "first load", "GRAPHVER_PROJECTION_LOAD_METHOD"),
+        ),
+    ),
+    Setting(
+        key="updates.bulkAbovePct",
+        category="updates",
+        label="Reload in bulk when an update changes",
+        kind="percent",
+        default=Default(30, "GRAPHVER_PROJECTION_BULK_ABOVE_PCT", "PROJECTION_BULK_ABOVE_PCT"),
+        scopes=_PWG_SYSTEM,
+        takes_effect=("next_pass", "Updates started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds. A reload already "
+                                   "under way carries on."),
+        question=("How much of a graph must one update change for its copy to be reloaded in bulk "
+                  "rather than have the changes merged in?"),
+        section="large",
+        range=(1, 100),
+        unit="% of the graph",
+        requires=_LOADS_IN_BULK,
+        uses=("updates.bulkAboveItems", "updates.loadMethod", "reads.mode"),
+        guidance=Guidance(
+            summary=("The share of a graph an update must change for the worker to reload the graph's "
+                     "copy in bulk, beside the copy readers use, instead of merging the changes in "
+                     "one by one."),
+            means=("Merging writes each changed item into the copy readers use, one by one. A reload "
+                   "loads the whole newest version from the database into a new copy beside it, in "
+                   "bulk, then switches readers to it. A reload costs about a third of what merging "
+                   "costs per item, but it writes every item of the graph, so it wins once about a "
+                   "third of the graph changes. An update is reloaded when it reaches both this share "
+                   "of the items in the copy and the number below. Until the switch, readers keep the "
+                   "version the copy holds, or with Always the latest read the newest one from the "
+                   "database; the old copy is kept for a while after for reads still running. A "
+                   "reload needs room for a second copy: with none, the update is merged, as before "
+                   "(with Keep serving, switch when ready, With no room decides). Rebuilds of a copy "
+                   "readers use are reloaded the same way, whatever their size."),
+            effects=(
+                Effect("update_speed", "Fewer updates are reloaded: more large updates are merged, "
+                                       "the slower way.",
+                       "More updates are reloaded in bulk: large updates land sooner.", "high",
+                       "worse"),
+                Effect("memory", "Fewer updates need room for a second copy.",
+                       "More updates need room for a second copy of the graph while they load.",
+                       "medium", "better"),
+                Effect("database_load", "Fewer updates read the whole graph from the database.",
+                       "More updates read the whole graph from the database at once.", "low",
+                       "better"),
+            ),
+            change_when=(
+                "Large imports into a graph take long to reach its copy: lower it.",
+                "Graph store nodes run short of memory while copies reload: raise it, or give the "
+                "nodes more room.",
+            ),
+            recommended=Recommendation(
+                30, "Merging costs about three times what a bulk load does per item, so a reload of "
+                    "the whole graph wins once about a third of it changes."),
+            risk="low",
+            risk_note=("Set low, small updates reload the whole graph, which needs room for a second "
+                       "copy each time; set high, large updates merge, the slower way."),
+            symptoms=("A large import takes long to reach the graph's copy",
+                      "A graph reads from the database for a long time after a large update"),
+            example=_ex_bulk_above,
+            evidence=(
+                "projection._queue_build counts the catch-up's version rows (projected, head], no "
+                "further than needed, and reads the serving key's nodes and relationships "
+                "(reconcile.falkor_counts); at candidates.bulk_need rows (max(bulkAboveItems, "
+                "ceil(items x bulkAbovePct / 100))) it asks for a build in mode bulk, which seeds "
+                "main's head with bulk_load into a key beside the serving one, catches it up, checks "
+                "its counts against Postgres and switches (switch_to_candidate). Only the worker's "
+                "projector reloads (bulk_loads); a web process leaves it to it. No room for the seed "
+                "(residency.admit_build_seed), or loads that failed twice: the build is dropped and "
+                "the window merged in place (drop_candidate). Measured at 1M nodes + 1M "
+                "relationships on 4 CPUs: merging a whole version 230 s, loading it in bulk "
+                "73-99 s."),
+            aliases=("bulk reload", "reload threshold", "hybrid", "full load", "rebuild beside",
+                     "GRAPHVER_PROJECTION_BULK_ABOVE_PCT"),
+        ),
+    ),
+    Setting(
+        key="updates.bulkAboveItems",
+        category="updates",
+        label="…and at least",
+        kind="count",
+        default=Default(100_000, "GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS", "PROJECTION_BULK_ABOVE_ITEMS"),
+        scopes=_PWG_SYSTEM,
+        takes_effect=("next_pass", "Updates started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds. A reload already "
+                                   "under way carries on."),
+        question="How many items must one update change, at least, for a graph's copy to be reloaded?",
+        section="large",
+        range=(1_000, 100_000_000),
+        unit="items",
+        requires=_LOADS_IN_BULK,
+        uses=("updates.bulkAbovePct", "updates.loadMethod"),
+        guidance=Guidance(
+            summary=("The fewest items an update must change for the worker to reload a graph's copy "
+                     "in bulk, whatever share of the graph that is."),
+            means=("An update is reloaded in bulk only when it changes at least this many items as "
+                   "well as the share above. Smaller updates are merged, which takes seconds anyway, "
+                   "so a small graph isn't reloaded whole each time a third of it changes, and needs "
+                   "no room for a second copy."),
+            effects=(
+                Effect("update_speed", "Medium-sized updates are merged rather than reloaded.",
+                       "Smaller updates are reloaded too.", "low", "worse"),
+                Effect("memory", "Fewer graphs need room for a second copy while they reload.",
+                       "Small graphs reload more often, each needing room for a second copy.", "low",
+                       "better"),
+            ),
+            change_when=(
+                "Small graphs reload often and the graph store is short of memory: raise it.",
+                "Updates of a few tens of thousands of items to small graphs take long to land: "
+                "lower it.",
+            ),
+            recommended=Recommendation(
+                100_000, "Merging 100,000 items takes about 10 seconds, so smaller updates gain "
+                         "little from a reload."),
+            risk="low",
+            risk_note=("Set low, small graphs reload whole often, each time needing room for a "
+                       "second copy."),
+            symptoms=("Small graphs reload often", "Graph store memory runs short while copies reload"),
+            example=_ex_bulk_above,
+            evidence=(
+                "candidates.bulk_need: max(bulkAboveItems, ceil(items x bulkAbovePct / 100)) version "
+                "rows. Merging lands about 9,000 items a second at 1M + 1M (230 s for a whole "
+                "version), so updates under 100,000 items merge in seconds."),
+            aliases=("bulk reload minimum", "reload threshold", "GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS"),
         ),
     ),
 )
@@ -3740,6 +3875,9 @@ WHY: Tuple[Why, ...] = (
         {"setting": "drafts.levels", "to": "any"}),
     Why("guard_off", "The replace guard is off, so this limit isn't checked.",
         {"setting": "imports.replaceGuard", "to": True}),
+    Why("not_used_by_load_method", "Not used: whole versions are merged item by item (Merge as "
+                                   "before), so every update is merged.",
+        {"setting": "updates.loadMethod", "to": "bulk_then_cypher"}),
 )
 
 # ---------------------------------------------------------------------------------------------

@@ -25,8 +25,10 @@ from backend.tests.integration.test_projection_liveness_e2e import (
 )
 from backend.tests.integration.test_versioning_projection import _assert_matches_main, _edit_publish
 
-pytestmark = pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"),
-                                reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+pytestmark = [pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"),
+                                 reason="set GRAPHVER_E2E=1 + a live Postgres to run"),
+              # Rebuilds made in place, as this module's subject (``rebuilds_in_place``).
+              pytest.mark.usefixtures("rebuilds_in_place")]
 
 
 async def _serving(svc, gid: str) -> tuple:

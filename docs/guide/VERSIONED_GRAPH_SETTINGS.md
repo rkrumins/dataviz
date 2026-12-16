@@ -64,6 +64,7 @@ When the value in force isn't the one chosen, the app says why:
 | `follows_root` | A fork follows the graph it was forked from: change this on that graph. |
 | `derived_from_levels` | Only one draft level is allowed, so new drafts start at that level. |
 | `guard_off` | The replace guard is off, so this limit isn't checked. |
+| `not_used_by_load_method` | Not used: whole versions are merged item by item (Merge as before), so every update is merged. |
 
 ### Reading this page
 
@@ -192,6 +193,8 @@ How new data is written into the graph store without slowing reads.
 | [Read ahead while writing](#updates-readahead) | On | Platform |
 | [Items per check step](#updates-checkpagesize) | 25,000 items | Platform |
 | [Load whole versions with](#updates-loadmethod) | GRAPH.BULK, then Cypher | Platform |
+| [Reload in bulk when an update changes](#updates-bulkabovepct) | 30% | Platform, Workspace, Graph |
+| […and at least](#updates-bulkaboveitems) | 100,000 items | Platform, Workspace, Graph |
 
 ### `updates-statementTargetMs`
 
@@ -522,6 +525,89 @@ When a graph's copy holds nothing readers can use (its first load, a reload afte
 **Problems it answers:** Graphs read from the database for long after a large update; Loading a graph takes too long.
 
 **Also searched as:** bulk load, GRAPH.BULK, Cypher, hydration, load method, first load, GRAPHVER_PROJECTION_LOAD_METHOD.
+
+### `updates-bulkAbovePct`
+
+**Reload in bulk when an update changes.** The share of a graph an update must change for the worker to reload the graph's copy in bulk, beside the copy readers use, instead of merging the changes in one by one.
+
+*Asked as:* How much of a graph must one update change for its copy to be reloaded in bulk rather than have the changes merged in?
+
+| Fact | Value |
+|---|---|
+| Key | `updates.bulkAbovePct` |
+| Kind | A percentage, 1% to 100% |
+| Default | 30% · environment variable `GRAPHVER_PROJECTION_BULK_ABOVE_PCT` |
+| Set at | Platform (system administrators), Workspace (system administrators), Graph (system administrators) |
+| Needs | Load whole versions with set to GRAPH.BULK, then Cypher or GRAPH.BULK only or Cypher only. |
+| Takes effect | Updates started after the change, once the worker reads its settings again, which it does within seconds. A reload already under way carries on. |
+
+Merging writes each changed item into the copy readers use, one by one. A reload loads the whole newest version from the database into a new copy beside it, in bulk, then switches readers to it. A reload costs about a third of what merging costs per item, but it writes every item of the graph, so it wins once about a third of the graph changes. An update is reloaded when it reaches both this share of the items in the copy and the number below. Until the switch, readers keep the version the copy holds, or with Always the latest read the newest one from the database; the old copy is kept for a while after for reads still running. A reload needs room for a second copy: with none, the update is merged, as before (with Keep serving, switch when ready, With no room decides). Rebuilds of a copy readers use are reloaded the same way, whatever their size.
+
+**What it changes**
+
+| Dimension | Raising it | Lowering it | Weight |
+|---|---|---|---|
+| Update speed | Worse: Fewer updates are reloaded: more large updates are merged, the slower way. | Better: More updates are reloaded in bulk: large updates land sooner. | High |
+| Memory | Better: Fewer updates need room for a second copy. | Worse: More updates need room for a second copy of the graph while they load. | Medium |
+| Database load | Better: Fewer updates read the whole graph from the database. | Worse: More updates read the whole graph from the database at once. | Low |
+
+**When to change it**
+
+- Large imports into a graph take long to reach its copy: lower it.
+- Graph store nodes run short of memory while copies reload: raise it, or give the nodes more room.
+
+**Recommended:** 30%. Merging costs about three times what a bulk load does per item, so a reload of the whole graph wins once about a third of it changes.
+
+**Risk:** Low. Set low, small updates reload the whole graph, which needs room for a second copy each time; set high, large updates merge, the slower way.
+
+**Example:** A graph of 1,000,000 items is reloaded in bulk when one update changes 300,000 or more of them; a smaller update is merged in.
+
+**Evidence:** projection.\_queue_build counts the catch-up's version rows (projected, head\], no further than needed, and reads the serving key's nodes and relationships (reconcile.falkor_counts); at candidates.bulk_need rows (max(bulkAboveItems, ceil(items x bulkAbovePct / 100))) it asks for a build in mode bulk, which seeds main's head with bulk_load into a key beside the serving one, catches it up, checks its counts against Postgres and switches (switch_to_candidate). Only the worker's projector reloads (bulk_loads); a web process leaves it to it. No room for the seed (residency.admit_build_seed), or loads that failed twice: the build is dropped and the window merged in place (drop_candidate). Measured at 1M nodes + 1M relationships on 4 CPUs: merging a whole version 230 s, loading it in bulk 73-99 s.
+
+**Problems it answers:** A large import takes long to reach the graph's copy; A graph reads from the database for a long time after a large update.
+
+**Also searched as:** bulk reload, reload threshold, hybrid, full load, rebuild beside, GRAPHVER_PROJECTION_BULK_ABOVE_PCT.
+
+### `updates-bulkAboveItems`
+
+**…and at least.** The fewest items an update must change for the worker to reload a graph's copy in bulk, whatever share of the graph that is.
+
+*Asked as:* How many items must one update change, at least, for a graph's copy to be reloaded?
+
+| Fact | Value |
+|---|---|
+| Key | `updates.bulkAboveItems` |
+| Kind | A whole number, 1,000 to 100,000,000 items |
+| Default | 100,000 items · environment variable `GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS` |
+| Set at | Platform (system administrators), Workspace (system administrators), Graph (system administrators) |
+| Needs | Load whole versions with set to GRAPH.BULK, then Cypher or GRAPH.BULK only or Cypher only. |
+| Takes effect | Updates started after the change, once the worker reads its settings again, which it does within seconds. A reload already under way carries on. |
+
+An update is reloaded in bulk only when it changes at least this many items as well as the share above. Smaller updates are merged, which takes seconds anyway, so a small graph isn't reloaded whole each time a third of it changes, and needs no room for a second copy.
+
+**What it changes**
+
+| Dimension | Raising it | Lowering it | Weight |
+|---|---|---|---|
+| Update speed | Worse: Medium-sized updates are merged rather than reloaded. | Better: Smaller updates are reloaded too. | Low |
+| Memory | Better: Fewer graphs need room for a second copy while they reload. | Worse: Small graphs reload more often, each needing room for a second copy. | Low |
+
+**When to change it**
+
+- Small graphs reload often and the graph store is short of memory: raise it.
+- Updates of a few tens of thousands of items to small graphs take long to land: lower it.
+
+**Recommended:** 100,000 items. Merging 100,000 items takes about 10 seconds, so smaller updates gain little from a reload.
+
+**Risk:** Low. Set low, small graphs reload whole often, each time needing room for a second copy.
+
+**Example:** A graph of 1,000,000 items is reloaded in bulk when one update changes 300,000 or more of them; a smaller update is merged in.
+
+**Evidence:** candidates.bulk_need: max(bulkAboveItems, ceil(items x bulkAbovePct / 100)) version rows. Merging lands about 9,000 items a second at 1M + 1M (230 s for a whole version), so updates under 100,000 items merge in seconds.
+
+**Problems it answers:** Small graphs reload often; Graph store memory runs short while copies reload.
+
+**Also searched as:** bulk reload minimum, reload threshold, GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS.
 
 ## New-version builds
 

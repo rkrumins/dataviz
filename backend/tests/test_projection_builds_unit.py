@@ -88,6 +88,35 @@ def test_a_rebuild_or_a_move_is_seeded_from_postgres_and_says_what_it_makes():
         candidates.new_state("rebuild", now="t0", rebuild={"cause": "bored"})
 
 
+def test_a_catch_up_is_reloaded_in_bulk_once_it_reaches_the_minimum_and_the_share():
+    """The share wins on a large graph, the minimum on a small one; the share is rounded up."""
+    assert candidates.bulk_need(1_000_000, at_least=100_000, share_pct=30) == 300_000
+    assert candidates.bulk_need(10_000_000, at_least=100_000, share_pct=30) == 3_000_000
+    assert candidates.bulk_need(100_000, at_least=100_000, share_pct=30) == 100_000
+    assert candidates.bulk_need(1_001, at_least=100, share_pct=30) == 301
+    assert candidates.bulk_need(5_000_000, at_least=1_000, share_pct=100) == 5_000_000
+    assert candidates.bulk_need(0, at_least=1_000, share_pct=30) == 1_000
+    assert candidates.bulk_need(-5, at_least=1_000, share_pct=30) == 1_000
+
+
+def test_a_reload_in_bulk_is_a_build_of_its_own_mode_that_owes_its_summaries():
+    window = candidates.new_state("window", now="t0", rows=400_000, bulk=True)
+    assert (window["mode"], window["step"], window["rows"], window["rollupsStale"]) == (
+        "bulk", "queued", 400_000, True)
+    assert candidates.is_bulk(window)
+    assert candidates.block(SimpleNamespace(candidate_state=window, candidate_seq=None))[
+        "mode"] == "bulk"
+    rebuild = candidates.new_state("rebuild", now="t0", rebuild={"cause": "operator"}, bulk=True)
+    assert (rebuild["mode"], rebuild["rebuild"], rebuild["rollupsStale"]) == (
+        "bulk", {"cause": "operator", "why": None}, True)
+    for state in (candidates.new_state("window", now="t0", rows=7), rebuild | {"mode": "reseed"},
+                  None, "bulk"):
+        assert not candidates.is_bulk(state), state
+    with pytest.raises(ValueError):          # a move seeds the version its key serves
+        candidates.new_state("move", now="t0", bulk=True,
+                             target={"providerId": "prov_b", "key": "gvp_g{ab.2}"})
+
+
 def test_a_rebuild_or_a_move_is_built_beside_only_for_a_beside_graph_with_builds_and_rebuilds_on():
     base = dict(read_mode="beside", switch_on=True, for_rebuilds=True)
     assert candidates.beside_wanted(**base)
@@ -171,7 +200,7 @@ def test_a_pass_with_no_build_and_a_small_window_never_asks_for_one(monkeypatch)
     proj, _ps, _client, seen = _projector(monkeypatch, ps=ps)
     asked = []
 
-    async def queue(*a):
+    async def queue(*a, **kw):
         asked.append(a)
         return False
 
@@ -532,3 +561,65 @@ def test_the_poll_takes_builds_that_are_due_for_at_most_half_its_graphs_then_gra
     assert "projection_state.candidate_state IS NULL" in where
     assert "projection_state.status NOT IN" in where
     assert order.startswith("greatest(") and 9 in lagging_params.values()
+
+
+class _SummaryKey:
+    """A build's key as ``FalkorProjector._clear_summaries`` sees it: the relationship types it
+    lists (FalkorDB keeps a type listed once its last relationship is gone), and its summary cells,
+    a page of which ``_SUMMARIES_CLEAR`` deletes and counts. Any other statement about the
+    summaries is a scan of every node: FalkorDB traverses from each to find one that isn't
+    there (several seconds a million nodes)."""
+
+    def __init__(self, types, cells):
+        self.types, self.cells, self.sent = list(types), cells, []
+
+    async def ro_query(self, cypher, params=None, timeout=None):
+        self.sent.append(("read", cypher))
+        return self._answer(cypher, params or {})
+
+    async def query(self, cypher, params=None, timeout=None):
+        self.sent.append(("write", cypher))
+        return self._answer(cypher, params or {})
+
+    def _answer(self, cypher, params):
+        from backend.app.services.versioning import projection
+        if cypher == "CALL db.relationshipTypes()":
+            return SimpleNamespace(result_set=[[t] for t in self.types])
+        if cypher == projection._SUMMARIES_CLEAR:
+            took = min(self.cells, params["k"])
+            self.cells -= took
+            return SimpleNamespace(result_set=[[took]])
+        if "AGGREGATED" in cypher:
+            return SimpleNamespace(result_set=[[1]] if self.cells else [])
+        return SimpleNamespace(result_set=[])
+
+
+def test_a_builds_key_is_cleared_of_summaries_without_looking_for_ones_that_are_not_there(
+        monkeypatch):
+    """A build's key loses whatever summaries it holds before the serving key's are carried over.
+    A key loaded or seeded afresh has never held one: it is not scanned for them, which at
+    5M nodes outlasts the read's limit and fails the build. One that has is cleared a page at a
+    time, the short page the last, never scanned for what is left."""
+    from backend.app.services.versioning import projection
+    from backend.app.services.versioning.projection import FalkorProjector
+
+    proj = FalkorProjector(graph_client_factory=lambda *a: None)
+    markers = {f"MATCH (m:{label}) DELETE m" for label, _ident in projection._SUMMARY_MARKERS}
+
+    fresh = _SummaryKey(["HAS", "CONTAINS"], 0)
+    asyncio.run(proj._clear_summaries(fresh))
+    assert not [c for _kind, c in fresh.sent if "AGGREGATED" in c], fresh.sent
+    assert markers <= {c for _kind, c in fresh.sent}
+
+    monkeypatch.setattr(projection, "_HUB_PAGE", 10)
+    held = _SummaryKey(["AGGREGATED", "HAS"], 25)
+    asyncio.run(proj._clear_summaries(held))
+    assert held.cells == 0
+    assert [c for kind, c in held.sent if "AGGREGATED" in c] == [projection._SUMMARIES_CLEAR] * 3
+    assert not [c for kind, c in held.sent if kind == "read" and "AGGREGATED" in c], held.sent
+    assert markers <= {c for _kind, c in held.sent}
+
+    emptied = _SummaryKey(["AGGREGATED"], 20)              # a full last page: one more to be sure
+    asyncio.run(proj._clear_summaries(emptied))
+    assert emptied.cells == 0
+    assert [c for _k, c in emptied.sent if "AGGREGATED" in c] == [projection._SUMMARIES_CLEAR] * 3

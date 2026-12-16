@@ -9,6 +9,89 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Large updates reload in bulk beside the copy that serves
+
+A FalkorDB copy that served readers merged every new version in, item by item, however large it
+was: a version that changed the whole of a 1M + 1M graph took 226 s to merge on a 4-CPU machine.
+A rebuild of an "Update in place" or "Always the latest" graph repaired its copy in place, item by
+item too.
+
+### Added
+
+- **A large update is loaded in bulk into a new copy beside the one that serves, then switched
+  to.** When the versions waiting to land change at least 30% of the graph's nodes and
+  relationships, and at least 100,000 of them, the projection worker loads the newest published
+  version from Postgres in bulk (the loader above) into a new FalkorDB key, catches it up, checks
+  its counts against Postgres and moves readers to it in one step. The previous copy is kept for
+  "Keep the previous copy for" (15 minutes by default) for reads under way, then dropped.
+  On the same machine, that version landed in 79 s instead of 226 s, and "Rebuild fast read
+  layer" took 101 s instead of 338 s. Readers kept reading the version they had from FalkorDB
+  throughout, with no errors.
+- **Readers meanwhile:** "Keep serving, update in place" readers keep the version FalkorDB last
+  finished, whole. "Always the latest" readers read Postgres until the switch, as they already did
+  while FalkorDB was behind. "Keep serving, switch when ready" graphs build their second copy as
+  before, now loaded in bulk.
+- **Two settings,** in Admin → Versioned graphs → Settings → Updates & loading → Large versions:
+  "Reload in bulk when an update changes" (`updates.bulkAbovePct`,
+  `GRAPHVER_PROJECTION_BULK_ABOVE_PCT`, default 30%) and "…and at least" (`updates.bulkAboveItems`,
+  `GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS`, default 100,000). System administrators set them for the
+  platform, a workspace or one graph, like the other memory-heavy update settings. They apply from
+  the next update, without a restart. "Load whole versions with: Merge as before" turns reloading
+  off along with bulk loading.
+- **The graph inventory shows it:** a graph being reloaded says "Reloading in bulk", and its
+  tooltip says what its readers get meanwhile.
+
+### Changed
+
+- **"Rebuild fast read layer" on a copy that serves readers loads a new copy in bulk beside it,**
+  for graphs that read "Keep serving, update in place" or "Always the latest", instead of
+  repairing the copy in place. Readers keep the current copy until the switch. The projector's own
+  rebuilds, after drift or repeated failures, do the same. "Keep serving, switch when ready" graphs
+  still follow New-version builds and "Rebuilds and moves too".
+- **With no room for a second copy,** the update is merged in place as before, and a rebuild is
+  made in place. "Keep serving, switch when ready" graphs follow "With no room".
+- **A reload that fails is tried once more,** then the update is merged in place (a rebuild: made
+  in place). The copy that serves keeps serving throughout. Choosing "Merge as before" before a
+  reload starts drops it the same way.
+- **Only the projection worker reloads.** A web process's own pass leaves an update above the
+  minimum to the worker, and never merges it inline.
+
+### Fixed
+
+- **A copy loaded beside no longer searches every node for summaries it doesn't hold.** Before a
+  copy loaded beside (a reload, or a "Switch when ready" build loaded in bulk) took the lineage
+  summaries it carries over, it was cleared of any with a search that read every node when it held
+  none: 3–6 s at 1M + 1M. Its relationship types are now checked first.
+- **Readers no longer wait for a new copy's first read.** FalkorDB's first traversal of a copy
+  just loaded in bulk took about 0.1 s, and readers moved to it together each waited for it: 0.3 s
+  with eight. The worker now reads the copy once before readers move to it.
+- **A rebuild of a copy that was gone sends its readers to Postgres at once.** A copy lost and
+  rebuilt before the liveness check saw it kept its readers on the missing copy until the reload
+  switched, minutes later at millions of entities. The reload's first step now checks the copy as
+  the liveness check does.
+
+### Upgrading
+
+- No migration. Reloading is on wherever bulk loading is, which is the default.
+- From the reload's start until the previous copy is dropped, FalkorDB holds two copies of the
+  graph: about 3.0 GB at 1M + 1M, against 1.5 GB merging in place. Where a node has no room for
+  both, the update is merged in place instead.
+- During a reload the worker holds the load's memory, as for any bulk load: about 420 MB at
+  1M + 1M.
+
+### Known limitations
+
+- An update's size is counted in version rows, so an entity changed in several of the versions
+  waiting to land counts once for each. That can reload a little earlier than the share says.
+- Lineage summaries are carried over from the copy that served and rebuilt by the aggregation job
+  afterwards, as after any full seed.
+- A reload has no resume point: one that fails starts again from the beginning.
+- **A bulk load briefly holds FalkorDB.** Each GRAPH.BULK call holds FalkorDB's main thread while it
+  lands, up to about a third of a second for a 32 MB call of relationships, so a read arriving
+  then waits. During a reload at 1M + 1M the slowest of eight readers' reads took 355 ms,
+  against 52 ms during a merge in place; at the 99th percentile, 7.6 ms against 6.7 ms. Reads
+  of other graphs on the same FalkorDB node wait the same way.
+
 ## [Unreleased] — Whole versions load into FalkorDB in bulk
 
 A graph whose FalkorDB copy held nothing readers could use (its first load, a copy holding only
@@ -63,8 +146,6 @@ item, and its readers read Postgres until that finished. At 1M nodes and 1M rela
 - Until the copy is loaded, reads still go to Postgres, and at millions of entities the canvas's
   first reads can time out there. A load shortens that wait from over an hour to minutes; it
   doesn't remove it.
-- A copy that serves readers still merges each new version in, however large it is, and a rebuild
-  of an "Update in place" graph still repairs its copy in place.
 - A load has no resume point: one that fails starts again from the beginning.
 - Lineage summaries are built afterwards by the aggregation job, as after any full seed.
 

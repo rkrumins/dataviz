@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from backend.app.services.versioning import db, models
+from backend.app.services.versioning import db, models, projection
 from backend.app.services.versioning.models import ProjectionStateORM
 from backend.app.services.versioning.projection import FalkorProjector
 from backend.app.services.versioning.reconcile import (
@@ -52,6 +52,9 @@ class FakeGraph:
         # (a trivial read that never touches the graph); a reachable instance answers it.
         if cypher == "RETURN 1":
             return _Result([[1]])
+        # A build's key read once through its relationships before readers switch to it.
+        if cypher == projection._SETTLE:
+            return _Result([[0]])
         # A customer graph with no recorded spelling is read for it (``reconcile.graph_spelling``):
         # each label and relationship type it holds. One spelling of each, so nothing is probed.
         if cypher == "CALL db.labels()":

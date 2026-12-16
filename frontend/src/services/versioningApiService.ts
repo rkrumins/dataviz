@@ -296,7 +296,9 @@ export interface BuildState {
   /** Why it was asked for: window (a large change), rebuild (a rebuild of the key) or move (a move
    *  to another key or provider, `target`). */
   reason?: 'window' | 'rebuild' | 'move' | null
-  /** copy (the serving key copied) or reseed (written from Postgres on the node with most room). */
+  /** copy (the serving key copied), reseed (written from Postgres on the node with most room) or
+   *  bulk (main's head loaded in bulk from Postgres: a reload of a large change or a rebuild, made
+   *  whatever the graph's read mode). */
   mode?: string | null
   /** A move's: the key and provider it goes to. */
   target?: { providerId?: string | null; key?: string | null } | null

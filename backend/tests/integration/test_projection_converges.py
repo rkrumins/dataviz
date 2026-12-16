@@ -991,7 +991,8 @@ async def _resumable_and_self_healing(svc, monkeypatch):
     await _assert_matches_main(svc, fake, gid)
 
 
-def test_a_projection_converges_in_one_pass_whatever_its_statements_can_take(monkeypatch):
+def test_a_projection_converges_in_one_pass_whatever_its_statements_can_take(
+        monkeypatch, rebuilds_in_place):
     async def no_wait(_seconds):
         return None
 

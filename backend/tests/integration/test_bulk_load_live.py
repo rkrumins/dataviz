@@ -15,7 +15,9 @@ at a time. Pinned here, on a real FalkorDB:
   ``merge`` merges as before.
 * B4 — a load that fails after its first call leaves no key behind, and the next pass loads it.
 * B5 — a version published while the load reads lands with the next pass, as a normal catch-up.
-* B6 — a rebuild of a key that serves readers is made in place, as before, and nothing loads.
+* B6 — a rebuild of a key that serves readers, with no room for a second copy beside it, is made
+  in place, as before, and nothing loads (with room it is loaded in bulk beside it and switched
+  to: ``test_bulk_reload_live`` R9).
 * B7 — a merge of the whole version already under way (from before this release) is dropped for
   a load; a merge that a refused load started is resumed, not dropped and started again.
 * B8 — a projector that doesn't load in bulk (a web process's) merges as before.
@@ -359,8 +361,16 @@ def test_a_version_published_during_the_load_lands_with_the_next_pass(monkeypatc
 
 
 # ── B6 ──────────────────────────────────────────────────────────────────────────────────────────
-def test_a_rebuild_of_a_key_that_serves_readers_is_made_in_place(monkeypatch):
+def test_a_rebuild_of_a_key_that_serves_readers_with_no_room_beside_it_is_made_in_place(
+        monkeypatch):
+    from backend.app.services.versioning import residency
+    from backend.app.services.versioning.residency import Admitted
+
     sends = _Sends(monkeypatch)
+
+    async def no_room(graph_id, provider, taken, record, key=None):
+        return Admitted(False, "node1", 1 << 30, "capacity"), None
+    monkeypatch.setattr(residency, "admit_build_seed", no_room)
 
     async def run(svc, factory, graph):
         gid = await _at_genesis(svc, factory, graph.name, _varied())
@@ -368,8 +378,10 @@ def test_a_rebuild_of_a_key_that_serves_readers_is_made_in_place(monkeypatch):
         assert (await proj.project_graph(gid))["load"]["method"] == "bulk"
         assert sends.loads == 1
         assert await svc.request_projection_rebuild(gid)
+        await proj.project_graph(gid)                 # no room for a copy beside it: dropped
         ps = await _ps(gid)
-        # Readers keep the version the key holds while it is rebuilt.
+        # Readers keep the version the key holds while it is rebuilt in place.
+        assert ps.candidate_state is None, ps.candidate_state
         assert ps.projected_commit_seq == 0 and ps.served_commit_seq == 3
         assert serving_seq(0, 3, ps.status, ps.served_commit_seq) == 3
         res = await proj.project_graph(gid)
