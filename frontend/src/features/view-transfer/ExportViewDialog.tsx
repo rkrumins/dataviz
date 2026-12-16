@@ -34,6 +34,7 @@ import {
 import { cn } from '@/lib/utils'
 import { timeAgo } from '@/lib/timeAgo'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { useLayer } from '@/components/ui/layer'
 import { useModalA11y } from '@/hooks/useModalA11y'
 import { invalidateViewVersions, useViewVersions } from '@/hooks/useViewVersions'
 import {
@@ -167,6 +168,8 @@ export function ExportViewDialog({ views, initialVersion, initialContent = 'view
   })
   const close = useCallback(() => onCloseRef.current(), [])
   const panelRef = useModalA11y(true, close)
+  // Opened from a drawer (a view's versions, at 71) it stacks above it; elsewhere it stays at 50.
+  const z = useLayer(50)
 
   /** Choose another export: the package being built carries on, and downloads from the tray. */
   function exportSomethingElse() {
@@ -223,8 +226,8 @@ export function ExportViewDialog({ views, initialVersion, initialContent = 'view
   // react to a click that was meant for the dialog.
   return createPortal(
     <div onClick={(e) => e.stopPropagation()}>
-      <Backdrop open onClick={onClose} zClassName="z-50" className="bg-black/50 backdrop-blur-sm" />
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
+      <Backdrop open onClick={onClose} zIndex={z} className="bg-black/50 backdrop-blur-sm" />
+      <div className="fixed inset-0 flex items-center justify-center p-4 pointer-events-none" style={{ zIndex: z }}>
         <div
           ref={panelRef}
           role="dialog"

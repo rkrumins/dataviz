@@ -24,6 +24,7 @@ import {
   X, GitBranch, User, Clock, Loader2, FileDiff, Pencil, Check, ArrowUpRight, LayoutTemplate,
 } from 'lucide-react'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { Layer, useLayer } from '@/components/ui/layer'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { timeAgo } from '@/lib/timeAgo'
 import { useBranchViewChanges } from '../../versioning/hooks/useVersioning'
@@ -64,6 +65,8 @@ export function PrDetailDrawer({ wsId, prId, onClose, focusThreadId }: {
 }) {
   const navigate = useNavigate()
   const actions = useReviewActions(wsId, prId, onClose)
+  // Opened from a panel (a data source's, at 61), it stacks above it; on its own it stays at 60/61.
+  const z = useLayer(60)
   const {
     prQ, pr, user, canManage, canPublish, draftReview, draftSummaryQ, forkSummaryQ, changeSet, unsaved, terminal,
     forksOn, forksOff, viewerCan, canMerge, mergeBlockedWhy, deciding, decisions, rejected, mergeInPart, sentBack,
@@ -121,15 +124,16 @@ export function PrDetailDrawer({ wsId, prId, onClose, focusThreadId }: {
   }
 
   return createPortal(
-    <>
-      <Backdrop open={true} onClick={onClose} zClassName="z-[60]" className="bg-black/40" />
+    <Layer value={z + 1}>
+      <Backdrop open={true} onClick={onClose} zIndex={z} className="bg-black/40" />
       {/* Entrance-only, and no <AnimatePresence>: the drawer is mounted only
           while a review is open, so its presence tree unmounted with it and the
           `exit` never ran. A viewport-height panel sitting inside a presence
           tree is the shape that strands a click-blocker in the body when an
           exit is interrupted; without one there is nothing to strand. */}
       <motion.aside
-        className="fixed right-0 top-0 h-full w-[520px] max-w-[92vw] z-[61] bg-canvas border-l border-glass-border flex flex-col shadow-lg"
+        className="fixed right-0 top-0 h-full w-[520px] max-w-[92vw] bg-canvas border-l border-glass-border flex flex-col shadow-lg"
+        style={{ zIndex: z + 1 }}
         initial={{ x: 520 }} animate={{ x: 0 }} transition={MOTION.drawerSlide}
       >
         {/* Header */}
@@ -324,7 +328,7 @@ export function PrDetailDrawer({ wsId, prId, onClose, focusThreadId }: {
           />
         )}
       </motion.aside>
-    </>,
+    </Layer>,
     document.body,
   )
 }

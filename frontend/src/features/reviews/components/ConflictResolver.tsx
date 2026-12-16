@@ -29,6 +29,7 @@ import {
 import { cn } from '@/lib/utils'
 import { endLabelOf } from '@/lib/endLabel'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { useLayer } from '@/components/ui/layer'
 import { RelationshipIcon } from '@/components/panels/shell/RelationshipEnds'
 import { useRelationshipName } from '@/components/panels/relationship/useRelationshipName'
 import { HoverTip } from '@/components/ui/HoverTip'
@@ -121,6 +122,8 @@ export function ConflictResolver({
   const [picks, setPicks] = useState<Record<string, Side>>({})
   const [deleted, setDeleted] = useState<Record<string, boolean>>({})
   const [query, setQuery] = useState('')
+  // Opened from the branch manager (71) it stacks above it; elsewhere it stays at 70.
+  const z = useLayer(70)
 
   // Default every field/whole-entity pick to "ours" (your branch wins by default; review to take
   // incoming) — and never lose a pick when a retry returns a smaller conflict set.
@@ -186,12 +189,13 @@ export function ConflictResolver({
 
   return createPortal(
     <>
-      <Backdrop open zClassName="z-[70]" className="bg-black/50" />
+      <Backdrop open zIndex={z} className="bg-black/50" />
       <div
         ref={rootRef}
         role="dialog"
         aria-modal="true"
-        className="fixed inset-0 z-[70] flex items-center justify-center p-4"
+        className="fixed inset-0 flex items-center justify-center p-4"
+        style={{ zIndex: z }}
         onClick={onCancel}
       >
       <AnimatePresence>
