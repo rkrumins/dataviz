@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { Layer } from '@/components/ui/layer'
 import { HoverTip } from '@/components/ui/HoverTip'
 import { timeAgo } from '@/lib/timeAgo'
 import { useAppNotifications } from '@/components/ui/notifications'
@@ -129,7 +130,8 @@ export function BranchManager({
   }
 
   return createPortal(
-    <>
+    // What opens from the panel (the conflict resolver after a pull) stacks above its z-[71].
+    <Layer value={71}>
       <Backdrop open={true} onClick={onClose} zClassName="z-[70]" className="bg-black/40 backdrop-blur-[2px]" />
       <div className="fixed inset-0 z-[71] flex justify-end pointer-events-none">
         <AnimatePresence>
@@ -334,7 +336,7 @@ export function BranchManager({
           onClose={() => setArchiveBranch(null)}
         />
       )}
-    </>,
+    </Layer>,
     document.body,
   )
 }

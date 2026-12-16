@@ -92,7 +92,8 @@ describe('Workspace → Versioned graphs: what a person meets', () => {
         // The platform allows `latest` and `in_place`; `beside` is named, not offered.
         expect(reads.getByRole('radio', { name: title('reads.mode', 'latest') })).toBeInTheDocument()
         expect(reads.queryByRole('radio', { name: title('reads.mode', 'beside') })).not.toBeInTheDocument()
-        expect(reads.getByText(`Not offered here: ${title('reads.mode', 'beside')}.`)).toBeInTheDocument()
+        expect(reads.getByText(/^Not offered here:/)).toHaveTextContent(
+            `Not offered here: ${title('reads.mode', 'beside')}. It’s outside what the platform allows here; a system admin can allow it under Admin → Versioned graphs → Settings.`)
         expect(reads.getByText(/Workspaces and graphs may choose:/)).toHaveTextContent(
             `Workspaces and graphs may choose: ${describeLimits(S['reads.mode'], { allowed: ['latest', 'in_place'] })}. Set by a system admin.`)
         // Locked by the platform, and a system admin's to set: read-only, saying why.

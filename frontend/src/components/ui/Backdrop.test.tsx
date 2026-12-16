@@ -64,4 +64,12 @@ describe('Backdrop', () => {
     rerender(<Backdrop open />)
     expect(container.firstChild as HTMLElement).toHaveClass('bg-black/40') // default tint
   })
+
+  it('takes a z-index worked out at render, over its class', () => {
+    const { container, rerender } = render(<Backdrop open zIndex={71} />)
+    expect((container.firstChild as HTMLElement).style.zIndex).toBe('71')
+
+    rerender(<Backdrop open />)
+    expect((container.firstChild as HTMLElement).style.zIndex).toBe('')
+  })
 })

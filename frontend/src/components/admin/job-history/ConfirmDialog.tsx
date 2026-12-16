@@ -41,8 +41,9 @@ export function ConfirmDialog({
     if (!open) return null
     return createPortal(
         <>
-            <Backdrop open={open} onClick={() => !loading && onCancel()} zClassName="z-50" className="bg-black/50" />
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
+            {/* A confirm sits above the panels and drawers it is asked from (60–61), as DangerConfirmDialog does. */}
+            <Backdrop open={open} onClick={() => !loading && onCancel()} zClassName="z-[80]" className="bg-black/50" />
+            <div className="fixed inset-0 z-[81] flex items-center justify-center p-4 pointer-events-none">
             <AnimatePresence>
                 <motion.div
                     initial={{ scale: 0.96, opacity: 0 }}

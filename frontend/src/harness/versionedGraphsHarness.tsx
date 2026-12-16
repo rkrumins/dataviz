@@ -38,6 +38,7 @@ import { WorkspaceVersionedGraphs } from '../components/admin/AdminVersionedGrap
 import { markSetupIntroSeen } from '../components/admin/AdminVersionedGraphs/setupIntro'
 import { PageContainer } from '../components/layout/PageContainer'
 import { markPersonaIntroSeen } from '../components/persona/personaIntro'
+import { Layer } from '../components/ui/layer'
 import { NotificationStack } from '../components/ui/notifications'
 import { DataSourceVersioningTab } from '../features/versioning/components/DataSourceVersioningTab'
 import { useAuthStore } from '../store/auth'
@@ -102,11 +103,13 @@ function WorkspacePage() {
     )
 }
 
-/** A data source's detail panel, on its Versioning tab. */
+/** A data source's detail panel, on its Versioning tab: stacked as the real one is (z-[61],
+ *  DataSourceDetailPanel), so what it opens has to stack above it, as it must in the app. */
 function DataSourcePanel() {
     return (
+        <Layer value={61}>
         <div className="flex min-h-screen justify-end bg-black/30">
-            <aside className="w-full max-w-2xl border-l border-glass-border/60 bg-canvas-elevated px-6 py-6">
+            <aside className="relative z-[61] w-full max-w-2xl border-l border-glass-border/60 bg-canvas-elevated px-6 py-6">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-muted">Data source</p>
                 <h2 className="mt-0.5 text-lg font-semibold text-ink">Sales lineage</h2>
                 <div className="mt-4 mb-5 flex gap-4 border-b border-glass-border text-sm font-medium" aria-hidden>
@@ -117,6 +120,7 @@ function DataSourcePanel() {
                 <DataSourceVersioningTab wsId={WS} dataSourceId="ds_sales" label="Sales lineage" />
             </aside>
         </div>
+        </Layer>
     )
 }
 

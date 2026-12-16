@@ -6,6 +6,8 @@ interface BackdropProps {
   onClick?: () => void
   /** Tailwind z-index utility, e.g. 'z-[60]'. Caller keeps its existing literal. */
   zClassName?: string
+  /** A z-index worked out at render (useLayer); wins over zClassName. */
+  zIndex?: number
   /** Tint override, e.g. 'bg-black/60'. Defaults to 'bg-black/40'. */
   className?: string
 }
@@ -19,11 +21,12 @@ interface BackdropProps {
  * Render it unconditionally and drive visibility via `open` — never `{open && <Backdrop/>}`.
  * Persistence + CSS toggle is what makes it safe.
  */
-export function Backdrop({ open, onClick, zClassName = 'z-50', className }: BackdropProps) {
+export function Backdrop({ open, onClick, zClassName = 'z-50', zIndex, className }: BackdropProps) {
   return (
     <div
       aria-hidden
       onClick={onClick}
+      style={zIndex === undefined ? undefined : { zIndex }}
       className={cn(
         'fixed inset-0 transition-opacity duration-200',
         className ?? 'bg-black/40',

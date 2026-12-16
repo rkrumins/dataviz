@@ -20,9 +20,23 @@ vi.mock('@/features/discussions/useDiscussions', async (orig) => ({
 vi.mock('@/components/insights/DataSourceProfile', () => ({ DataSourceProfile: () => null }))
 vi.mock('@/components/ingestion/profiling/SourceProfiling', () => ({ SourceProfiling: () => null }))
 vi.mock('../AggregationHistory', () => ({ AggregationHistory: () => null }))
-vi.mock('@/features/versioning/components/DataSourceVersioningTab', () => ({
-    DataSourceVersioningTab: () => <p>Version control panel</p>,
-}))
+// The tab opens its graph's settings in a shared Drawer, as the real one does.
+vi.mock('@/features/versioning/components/DataSourceVersioningTab', async () => {
+    const { useState } = await import('react')
+    const { Drawer } = await import('@/components/ui/Drawer')
+    return {
+        DataSourceVersioningTab: () => {
+            const [open, setOpen] = useState(false)
+            return (
+                <>
+                    <p>Version control panel</p>
+                    <button type="button" onClick={() => setOpen(true)}>Open settings</button>
+                    <Drawer open={open} onOpenChange={setOpen} title="Graph settings">Read mode</Drawer>
+                </>
+            )
+        },
+    }
+})
 vi.mock('../VocabAlignmentWarning', () => ({ VocabAlignmentWarning: () => <p>Vocabulary drift</p> }))
 vi.mock('@/features/view-transfer/FinishImportingViewsBanner', () => ({ FinishImportingViewsBanner: () => null }))
 vi.mock('@/features/data-source-transfer/DataSourceLifecycle', () => ({ DataSourceLifecycle: () => null, MovedFromChip: () => null }))
@@ -101,6 +115,15 @@ describe('the data source drawer’s tabs', () => {
         } finally {
             for (const spy of spies) spy.mockRestore()
         }
+    })
+
+    it('opens the graph’s settings drawer above the drawer it is opened from, not behind it', async () => {
+        renderAt('/workspaces/ws1?ds=ds_gl&dstab=versioning')
+        // The data source's drawer is a hand-rolled panel at z-[61].
+        expect(screen.getByRole('tabpanel').closest('aside')?.className).toMatch(/\bz-\[61\]/)
+        await userEvent.click(screen.getByRole('button', { name: 'Open settings' }))
+        const settings = await screen.findByRole('dialog', { name: 'Graph settings' })
+        expect(Number(settings.style.zIndex)).toBeGreaterThan(61)
     })
 
     it('moves between tabs with the arrow keys, and keeps the tab in the address', async () => {
