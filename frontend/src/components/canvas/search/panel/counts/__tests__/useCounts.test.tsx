@@ -2,7 +2,8 @@
  * Counting as a query is edited: it waits for edits to settle, abandons a
  * count the edit made stale, remembers what it has counted, counts in the
  * search's own scope with a search's limits, stops asking where
- * counting isn't offered, and asks for nothing with live counts off.
+ * counting isn't offered, waits out a graph that is catching up, and asks
+ * for nothing with live counts off.
  */
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -102,6 +103,26 @@ describe('useCounts', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(700) })
         expect(searchCounts).toHaveBeenCalledTimes(1)
         expect(result.current.status).toBe('unavailable')
+    })
+
+    it('waits out a graph that is catching up, and counts once it has, without turning counts off', async () => {
+        // While FalkorDB catches up on a published graph, the server answers 503 with Retry-After
+        // (a 501 would turn the view's counts off until the page is reloaded).
+        let asked = 0
+        const { searchCounts, wrapper } = setup(async (body) => {
+            if (++asked === 1) {
+                throw Object.assign(new Error('API Error 503'), { status: 503, retryAfterMs: 15_000 })
+            }
+            return countsFor(body, 7)
+        })
+        const { result } = renderHook(() => useCounts('view-e', [pii]), { wrapper })
+        await act(async () => { await vi.advanceTimersByTimeAsync(700) })
+        expect(searchCounts).toHaveBeenCalledTimes(1)
+        expect(result.current.status).toBe('counting')
+        await act(async () => { await vi.advanceTimersByTimeAsync(16_000) })
+        expect(searchCounts).toHaveBeenCalledTimes(2)
+        expect(result.current.status).toBe('done')
+        expect(result.current.counts.get(pii.id)).toEqual({ count: 7, complete: true })
     })
 
     it('asks for nothing with live counts off, and counts again once they are on', async () => {

@@ -41,6 +41,7 @@ tests/integration/test_draft_notifications.py
 tests/integration/test_draft_overlay_delta.py
 tests/integration/test_draft_overlay_ids_not_urns.py
 tests/integration/test_draft_overlay_large.py
+tests/integration/test_draft_postgres_names.py
 tests/integration/test_draft_postgres_reads.py
 tests/integration/test_draft_prune.py
 tests/integration/test_draft_read_cache_scope.py
@@ -156,6 +157,7 @@ tests/integration/test_revision_overlay_reads.py
 tests/integration/test_rollup_delta_staging.py
 tests/integration/test_route_cache_e2e.py
 tests/integration/test_running_imports.py
+tests/integration/test_search_postgres_names.py
 tests/integration/test_seed_identity.py
 tests/integration/test_settings_consumers_live.py
 tests/integration/test_settings_import_live.py

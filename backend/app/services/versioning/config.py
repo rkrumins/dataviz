@@ -493,11 +493,14 @@ OVERLAY_CACHE_ENTRIES: int = int(os.getenv("GRAPHVER_OVERLAY_CACHE_ENTRIES", "40
 # its first read (doc 09: about 30 s and 3 GB at a million). Keep it at most
 # OVERLAY_CACHE_ENTRIES, so the one entry the overlay cache keeps whatever its size stays inside it.
 DRAFT_OVERLAY_MAX: int = int(os.getenv("GRAPHVER_DRAFT_OVERLAY_MAX", "200000"))
-# ... while the published graph holds at most this many entities. Read from Postgres, a draft's top
-# level, type lists and search go through the published graph's nodes there too, which takes
-# longer the larger it is (doc 09: 12 s cold at a million, against GRAPHVER_READ_STATEMENT_TIMEOUT_MS,
-# 15 s): a draft of a larger graph stays overlaid, as before.
-DRAFT_PG_MAIN_MAX: int = int(os.getenv("GRAPHVER_DRAFT_PG_MAIN_MAX", "1000000"))
+# ... while the published graph holds at most this many entities; 0, the default: whatever its
+# size. Read from Postgres, a draft's top level, type lists and search walk the names on the draft's
+# heads and the published graph's, a page at a time (doc 09: a first view in about 5 s and each
+# read after it in under 0.2 s, 154 MB a process, for 500,000 changes over a graph of 2 million;
+# overlaid, 41 s and 1.4 GB in each process). Until a graph's heads carry their names those are
+# sorted whole (12 s cold at a million, against GRAPHVER_READ_STATEMENT_TIMEOUT_MS, 15 s), so a draft
+# of a graph of more than a million stays overlaid meanwhile. A number puts a cap back.
+DRAFT_PG_MAIN_MAX: int = int(os.getenv("GRAPHVER_DRAFT_PG_MAIN_MAX", "0"))
 
 # Default per-data-source audit tier (plan decision #8): commit_only | full_wip.
 DEFAULT_AUDIT_TIER: str = os.getenv("GRAPHVER_DEFAULT_AUDIT_TIER", "commit_only")

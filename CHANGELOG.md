@@ -9,6 +9,65 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — The search box, and drafts of any size, while a graph is read from Postgres
+
+While FalkorDB can't serve a published graph, the canvas reads it from Postgres. Its search panel
+still said search wasn't available until FalkorDB caught up, an hour for a graph of millions, and
+its counts turned off until the page was reloaded. And a draft of more than 200,000 changes to a
+graph of more than 1,000,000 entities was still built whole in each web process before its first
+read: 41 s and 1.4 GB per process for 500,000 changes to a graph of 2,000,000.
+
+### Changed
+
+- **The search box's search is answered by name while a graph is read from Postgres.** It finds
+  names that start with the text, whatever their case, and exact urns and qualified names. Results
+  stay inside the view's types and containers and come a page at a time. A note on them says
+  matches inside names, descriptions and properties come back once the graph has loaded. Other
+  searches wait for FalkorDB, as before.
+- **A search inside a container, or among the nodes on screen, looks only at those nodes** when
+  there are at most 5,000 of them, so its page is complete: 0.04 s, where walking every name took
+  2 s and came back with one hit and a cursor.
+- **A large draft's search** runs on the published graph while FalkorDB serves it, as before.
+  While FalkorDB can't, it runs on the draft's own names, so the draft's new and renamed entities
+  are found.
+- **A large draft reads its names from its heads,** a page at a time, as the published graph
+  does. On a draft of 499,147 changes to a graph of 1,000,000 nodes and 1,000,000 relationships,
+  on 4 CPUs, its first view takes 5.3 s and each read after it under 0.2 s, in 154 MB per web
+  process. Overlaid, it took 41 s and 1.4 GB.
+- **Counts wait while FalkorDB catches up, and come back by themselves.** They answer
+  `503 graph_catching_up` with `Retry-After: 15` instead of 501, and the panel asks again for up
+  to 3 minutes instead of turning counts off for that view. A fork's main still answers 501.
+- **`GRAPHVER_DRAFT_PG_MAIN_MAX` is now `0`, no limit** (it was 1,000,000). Every draft past
+  `GRAPHVER_DRAFT_OVERLAY_MAX` is read from Postgres a page at a time, whatever the published
+  graph's size. A graph whose heads aren't named yet keeps the old limit, 1,000,000 entities,
+  until they are.
+
+See [09](docs/versioning/09-scale-limits-and-roadmap.md) §2, "Searching while a graph is read from
+Postgres, and drafts of any size".
+
+### Upgrading
+
+- **No migration.** To keep large drafts of graphs over 1,000,000 entities overlaid, as before,
+  set `GRAPHVER_DRAFT_PG_MAIN_MAX=1000000`.
+
+### Known limitations
+
+- **Search by name finds only names that start with the text, and exact names,** while a graph is
+  read from Postgres. Its results come in name order, not by relevance, and the panel shows no
+  counts for them.
+- **A large draft's top level waits 5 s, then comes in id order,** while its name order is
+  found: 13 s for the draft above, once a version in each web process. Opened again after that,
+  it comes in name order in 0.02 s. Its published graph's takes about 3 s, so a graph several
+  times larger waits too.
+- **A large draft's simple search finds only names that start with the text,** and exact urns and
+  qualified names, as the published graph's does when read from Postgres (`POST /graph/search`,
+  which the view-transfer entity picker and API clients use). Names that only contain the text
+  aren't found in it, even while FalkorDB serves the published graph.
+- **The property catalog still answers 501 while FalkorDB catches up.** The panel shows properties
+  as unavailable until the view, branch or draft changes, or until it's refreshed.
+
+---
+
 ## [Unreleased] — A published graph of millions opens while FalkorDB loads it
 
 While FalkorDB can't serve a published graph, the canvas reads it from Postgres. That happens on
@@ -46,15 +105,9 @@ millions from Postgres".
 
 ### Known limitations
 
-- **The canvas's search panel still waits for FalkorDB.** It runs deep search, which only FalkorDB
-  answers, so while a graph is read from Postgres the panel says search isn't available until the
-  graph catches up, as before. The faster search is the name search (`POST /graph/search`), which
-  the view-transfer entity picker and API clients use.
 - **Each node head written costs two more index entries.** A first import of 200,000 nodes and
   200,000 relationships took 3% longer (145 s against 141 s, two runs each), and its publish took
   no longer. The indexes take about 0.85 GB of disk per million nodes.
-- **A large draft still reads each name from its version row,** not from its heads: only the
-  published graph's reads use the new indexes.
 - **An earlier version and a fork's main** are still composed from the version log.
 
 ---

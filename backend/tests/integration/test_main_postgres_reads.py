@@ -177,7 +177,7 @@ async def _run() -> None:
     # order, and pages on in id order, rather than telling the canvas to try again ──
     by_urn = {n.urn: n for n in everything}
     id_order = await in_id_order(by_urn)
-    walk, wait, ordered = draft_heads.top_level_page, getattr(draft_heads, "MAIN_ORDER_WAIT_SECS", None), []
+    walk, wait, ordered = draft_heads.top_level_page, draft_heads.ORDER_WAIT_SECS, []
     answer = config.CHANGE_LIST_ANSWER_SECS
     held = asyncio.Event()
 
@@ -194,7 +194,7 @@ async def _run() -> None:
         return await walk(s, d, **k)
 
     draft_heads.ORDERS.clear()
-    draft_heads.top_level_page, draft_heads.MAIN_ORDER_WAIT_SECS = ordering, 0.2
+    draft_heads.top_level_page, draft_heads.ORDER_WAIT_SECS = ordering, 0.2
     config.CHANGE_LIST_ANSWER_SECS = 1.0
     try:
         first = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7), most=7 * 3)
@@ -204,24 +204,21 @@ async def _run() -> None:
                              most=7 * 3)
         assert [n.urn for n in second.nodes] == id_order[7:14]
         held.set()                                       # found: the next first page is in name order
-        draft_heads.MAIN_ORDER_WAIT_SECS = 30.0
+        draft_heads.ORDER_WAIT_SECS = 30.0
         again = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7), most=7 * 3)
         assert [_node_view(n) for n in again.nodes] == [_node_view(n) for n in everything[:7]]
         assert len(ordered) == 1, ordered                # found once, for every reader of the version
 
         draft_heads.ORDERS.clear()
         ordered.clear()
-        draft_heads.top_level_page, draft_heads.MAIN_ORDER_WAIT_SECS = failing, 0.2
+        draft_heads.top_level_page, draft_heads.ORDER_WAIT_SECS = failing, 0.2
         for _ in range(3):
             got = await heads(lambda: pg.get_top_level_or_orphan_nodes(limit=7), most=7 * 3)
             assert [n.urn for n in got.nodes] == id_order[:7]
         assert len(ordered) == 1, ordered                # not tried again at once
     finally:
         draft_heads.top_level_page, config.CHANGE_LIST_ANSWER_SECS = walk, answer
-        if wait is None:
-            del draft_heads.MAIN_ORDER_WAIT_SECS
-        else:
-            draft_heads.MAIN_ORDER_WAIT_SECS = wait
+        draft_heads.ORDER_WAIT_SECS = wait
         draft_heads.ORDERS.clear()
 
     # ── nodes by type, of every type, and by urn ──

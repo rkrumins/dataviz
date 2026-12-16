@@ -375,6 +375,15 @@ one that runs past [Longest read](/guide/versioned-graph-settings#database-readt
    - **Its top level's first page comes in id order** while its alphabetical order is being
      found, once a version in each web process, and for 5 minutes after finding it failed. The
      web process logs why it failed (`ordering … failed`).
+   - **The search panel's search box finds names that start with the text, and exact names,
+     urns and qualified names,** with a note saying so. Other searches (properties,
+     descriptions, relationships) say search isn't available until the graph has loaded. Counts
+     wait and come back by themselves once it has: they answer `503 graph_catching_up`, which
+     the panel retries for up to 3 minutes, and the next ask after that counts again.
+   - **A draft past `GRAPHVER_DRAFT_OVERLAY_MAX` changes is read from Postgres too,** a page at a
+     time, whatever the graph's size. To have drafts of graphs past a size overlaid instead, as
+     before this release (each web process builds the whole draft: about 1.4 GB and 40 s for
+     500,000 changes), set `GRAPHVER_DRAFT_PG_MAIN_MAX` to that size.
 4. **If many graphs are read from Postgres at once,** check what their readers get while they
    update: Always the latest, the default [Read mode](/guide/versioned-graph-settings#reads-mode), reads a
    graph behind its head from Postgres, and so does any mode once a graph is further behind than

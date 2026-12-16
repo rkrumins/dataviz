@@ -827,6 +827,10 @@ _FORK_DISTANCE = ("ahead", "behind", "update_recommended", "reads_from", "counts
 # request builds for a fork asks for it (fork_reads_from): at 145,000 candidates it costs 70 ms. And
 # where a draft's reads go (draft_reads_from), per version of the draft and limits.
 _FORK_COUNTS: "OrderedDict[tuple, int | str]" = OrderedDict()
+#: The largest main a draft is read from Postgres over while the graph's heads carry no names
+#: (``draft_reads_from``): its nodes are then sorted whole on a draft's reads, 12 s cold at a
+#: million (doc 09), against ``GRAPHVER_READ_STATEMENT_TIMEOUT_MS``'s 15 s.
+_UNNAMED_MAIN_MOST = 1_000_000
 _FORK_COUNTS_KEPT = 4096
 
 # An "enable version control" job in one of these states means its graph isn't a graph yet: the
@@ -7547,8 +7551,9 @@ class GraphVersioningService:
             if d is not None:
                 # A draft's page, or main's, found through its head pointers: the values of that
                 # page only. A draft's of some types, a slice of their order, found once a version
-                # of the draft; main's are a walk of them in order. Main is searched as typed: by
-                # how names start, whatever their case, and exact urns and qualified names.
+                # of the draft; main's are a walk of them in order. Searched as typed: by how names
+                # start, whatever their case, and exact urns and qualified names, once the heads
+                # carry their names (draft_heads.node_page).
                 ids = None
                 if not d.main and type_set is not None and urn_set is None and not q:
                     kept, complete = await self._draft_order(
@@ -7559,7 +7564,7 @@ class GraphVersioningService:
                 if ids is None:
                     ids = await draft_heads.node_page(
                         s, d, types=type_set, urns=urn_set,
-                        q=(search_query or "").strip() if d.main else q, offset=offset, limit=limit)
+                        q=(search_query or "").strip(), offset=offset, limit=limit)
                 vals = await self._current_values(s, graph_id, branch_id, ids)
                 page = [_graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
                         for eid in ids if (p := vals.get(eid)) is not None]
@@ -7609,6 +7614,51 @@ class GraphVersioningService:
         return await self.get_nodes_from_state(
             graph_id=graph_id, branch_id=branch_id, as_of_seq=as_of_seq,
             search_query=query, limit=limit)
+
+    async def name_search_page(
+        self, *, graph_id: str, branch_id: str, q: str, after: Optional[Tuple[str, str]] = None,
+        exact: bool = False, ids: bool = True, limit: int = 100,
+        containment_edge_types: Optional[Sequence[str]] = None, as_of_seq: Optional[int] = None,
+        among: Optional[Collection[str]] = None,
+    ) -> Optional[List[Tuple[str, str, Optional[dict]]]]:
+        """``limit`` of a branch's live nodes found by ``q`` through its heads' names after ``after``,
+        a row of them: :func:`draft_heads.found_page`'s ``(id, lowercased name)``, each with its node,
+        reader-shaped (``None`` when there is none to read); of the nodes ``among`` only (ids, from
+        :meth:`subtree_ids`), when it is given. What the search box's search answers while the
+        branch is read from Postgres. ``None`` when its heads can't answer it: a fork, an as-of
+        read, heads that don't carry their names yet."""
+        async with self._session() as s:
+            main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is None or not d.names:
+                return None
+            rows = (await draft_heads.found_among(s, d, among, q, after=after, exact=exact, ids=ids,
+                                                  limit=limit) if among is not None
+                    else await draft_heads.found_page(s, d, q, after=after, exact=exact, ids=ids,
+                                                      limit=limit))
+            vals = await self._current_values(s, graph_id, branch_id, [eid for eid, _nm in rows])
+            nodes = {eid: _graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
+                     for eid, _nm in rows
+                     if (p := vals.get(eid)) is not None and not _is_edge_payload(p)}
+            cset = {t.upper() for t in (containment_edge_types or [])}
+            await self._attach_child_counts(s, graph_id, branch_id, list(nodes.values()), cset,
+                                            as_of_seq)
+        return [(eid, nm, nodes.get(eid)) for eid, nm in rows]
+
+    async def subtree_ids(
+        self, *, graph_id: str, branch_id: str, roots: Collection[str], depth: int, most: int,
+        containment_edge_types: Optional[Sequence[str]] = None, as_of_seq: Optional[int] = None,
+    ) -> Optional[Set[str]]:
+        """The ids of a branch's live nodes ``roots`` names and of those within ``depth`` containment
+        levels below them, through its heads (:func:`draft_heads.subtree`): what a search inside a
+        few of them is searched among (:meth:`name_search_page`). ``None`` past ``most`` of them,
+        and when the heads can't answer it, as :meth:`name_search_page`."""
+        async with self._session() as s:
+            main_id = await self._main_branch_id(s, graph_id)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
+            if d is None or not d.names:
+                return None
+            return await draft_heads.subtree(s, d, roots, containment_edge_types or [], depth, most)
 
     async def get_edges_from_state(
         self, *, graph_id: str, branch_id: Optional[str] = None,
@@ -7839,7 +7889,7 @@ class GraphVersioningService:
             if d is not None:
                 return await self._draft_top_level(
                     s, d, cset=cset, rset=rset, type_set=type_set,
-                    q=(search_query or "").strip() if d.main else q, cursor=cursor, limit=limit,
+                    q=(search_query or "").strip(), cursor=cursor, limit=limit,
                     include_child_count=include_child_count)
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
@@ -8004,22 +8054,24 @@ class GraphVersioningService:
         cut short; a name alone, as the log's reader pages, is still read as a cursor. Unsearched, a
         slice of the top level's order, found once a version of the draft."""
         rows, walk_from = None, cursor
-        if not q and (not d.main or (d.names and not (cursor or "").startswith(draft_heads.ID_CURSOR))):
+        if (not q and (not d.main or d.names)
+                and not (cursor or "").startswith(draft_heads.ID_CURSOR)):
             async def find(s2):
                 return [(n, e) for e, n in await draft_heads.top_level_page(
                     s2, d, cset=cset, types=type_set, limit=draft_heads.KEPT)]
-            first = d.main and cursor is None
+            first = cursor is None
             try:
                 kept, complete = await self._draft_order(
                     d, ("top", tuple(sorted(cset)), tuple(sorted(type_set)) if type_set is not None else None),
-                    find, wait=draft_heads.MAIN_ORDER_WAIT_SECS if first else None,
-                    retry_failed_after=draft_heads.MAIN_ORDER_RETRY_SECS if d.main else 0.0)
+                    find, wait=draft_heads.ORDER_WAIT_SECS if first else None,
+                    retry_failed_after=draft_heads.ORDER_RETRY_SECS)
             except Exception:
                 if not first:
                     raise
-                # Main's name order is still being found (at millions of nodes, a pass over them
-                # all), or finding it failed: its first page in id order rather than a wait, and
-                # the pages after it in id order too.
+                # The name order is still being found (at millions of nodes, a pass over them all;
+                # a draft an import is writing has a new version every few seconds), or finding it
+                # failed: the first page in id order rather than a wait, and the pages after it in
+                # id order too.
                 kept, complete, walk_from = None, False, draft_heads.ID_CURSOR
             if kept is not None:
                 at = draft_heads.page_after(kept, cursor)
@@ -9300,8 +9352,11 @@ class GraphVersioningService:
         over it, built whole in each process) while the draft and what main changed since it
         branched add up to at most ``DRAFT_OVERLAY_MAX`` entities, and ``"postgres"`` (a page at a
         time through its head pointers, :mod:`.draft_heads`) past that, while main holds at most
-        ``DRAFT_PG_MAIN_MAX``: read from Postgres, the top level, type lists and search go through
-        main's nodes too. A merged draft's patch set is empty, and a draft its heads can't answer
+        ``DRAFT_PG_MAIN_MAX`` (``0``: whatever its size). Read from Postgres, the top level, type
+        lists and search go through main's nodes too: a walk of the heads' names, a page at a time;
+        until they carry their names, each sorted whole, which only a main of at most
+        :data:`_UNNAMED_MAIN_MOST` reads in time, so a draft of a larger one stays overlaid while
+        they don't. A merged draft's patch set is empty, and a draft its heads can't answer
         (on a fork, or before they carry identity) has no page-at-a-time reads: those are overlaid
         at any size. Counted no further than each limit, and kept per ``version``
         (:meth:`overlay_version`): while it holds, nothing it counts moves."""
@@ -9329,7 +9384,8 @@ class GraphVersioningService:
                 if total <= cap and d.moved:
                     head = (await s.get(GraphORM, graph_id)).main_head_commit_seq
                     total += await self._own_change_count(s, graph_id, main_id, d.base, head, cap)
-                if total > cap and await heads(main_id, main_cap) <= main_cap:
+                most = main_cap if main_cap > 0 else None if d.names else _UNNAMED_MAIN_MOST
+                if total > cap and (most is None or await heads(main_id, most) <= most):
                     route = "postgres"
         _FORK_COUNTS[key] = route
         while len(_FORK_COUNTS) > _FORK_COUNTS_KEPT:

@@ -1,38 +1,38 @@
-"""A draft's reads a page at a time, through the head pointers.
+"""A branch's reads a page at a time, through the head pointers.
 
-A draft holds a head pointer for each entity it changed; the rest of its state is ``main`` as it
-stood when the draft branched. The service's draft reads started from every entity the draft ever
-wrote, loaded each one's value, then filtered and sorted in Python: the whole draft on every read,
-which a draft a half-million-row import made cannot afford.
+A branch read at its head is up to three layers of the same columns (:func:`_layers`), nearest first:
 
-Here a read finds its page in SQL, over the draft's state in up to three layers with the same
-columns (:func:`_layers`):
-
-* the draft's own head pointers, deletes included, since a draft's delete hides main's entity;
-* ``main``'s head pointers for what the draft never wrote, that main has not changed since the
-  branch point;
-* when main moved on after the branch point, what it changed since, as it stood then. This is
+* a draft's own head pointers, deletes included, since a draft's delete hides main's entity;
+* ``main``'s head pointers: under a draft, for what the draft never wrote, that main has not
+  changed since the branch point; for ``main`` itself, its whole state;
+* when main moved on after a draft's branch point, what it changed since, as it stood then. This is
   one backward probe of an entity's history for each entity main changed.
 
-The caller then loads the values of that page only.
+A read finds its page in SQL; the caller then loads the values of that page only. The service's
+draft reads used to start from every entity the draft ever wrote, load each one's value, then
+filter and sort in Python: the whole draft on every read, which a draft a half-million-row import
+made cannot afford.
 
-Names are read by key, one version row per head (a scalar subquery), never by joining the heads to
-the version rows. On a partition a large import has just filled, the planner takes its estimate
-of that join literally and loops over the graph's versions once per head
+Once the heads carry their names (:func:`heads_identity.names_usable`), a page of nodes is a walk of
+each layer's heads in the order of an index, cut short at the page: ``ix_heads_names`` a type, and
+``ix_heads_name_prefix`` for a search, which finds the names that start with the text, whatever
+their case, plus exact urns and qualified names. A walk of main's heads under a draft leaves out
+what the draft wrote a row at a time, so a draft's page costs the draft's changes, not main's size
+(:func:`_page`). The first :data:`KEPT` rows of a top level are kept a version (:class:`Orders`),
+its first page in id order while they are still being found past :data:`ORDER_WAIT_SECS`.
+
+Until the heads are named, main's nodes come in id order (the primary key's) and a search finds
+exact urns and qualified names only; a draft's layers are each sorted by the names of their version
+rows, and a search finds what a name, qualified name or urn holds, as before.
+
+Names not on the heads are read by key, one version row per head (a scalar subquery), never by
+joining the heads to the version rows. On a partition a large import has just filled, the planner
+takes its estimate of that join literally and loops over the graph's versions once per head
 (``GraphVersioningService._newest_rows``).
 
-This only applies to a draft of a graph that is no fork, read at its head, while the heads carry
-identity (:func:`heads_identity.usable`). Otherwise :func:`draft_of` is ``None`` and the caller
+This only applies to a branch of a graph that is no fork, read at its head, while the heads carry
+identity (:func:`heads_identity.usable`). Otherwise :func:`reader_of` is ``None`` and the caller
 reads the log as before.
-
-``main`` read at its head is read the same way (:func:`reader_of`), while FalkorDB can't serve it:
-its own heads are its whole state, one layer. Once they carry their names too
-(:func:`heads_identity.names_usable`), a page of its nodes in name order is a walk of
-``ix_heads_names`` a type, merged, and a search finds the names that start with the text through
-``ix_heads_name_prefix``, plus exact urns and qualified names; a page of the top level, the first
-:data:`KEPT` of which are kept a version, as a draft's are, its first page in id order while they
-are still being found past :data:`MAIN_ORDER_WAIT_SECS`. Until its heads are named, its nodes come
-in id order (the primary key's), and a search finds exact urns and qualified names only.
 """
 from __future__ import annotations
 
@@ -59,22 +59,24 @@ _EV = EdgeVersionORM.__table__.fullname
 _VERSIONS = {"node": _NV, "edge": _EV}
 #: The top level's cursor: a page's last (name, id), so a run of equal names is never cut short.
 CURSOR = "~pg:"
-#: Main's top level's cursor while its heads aren't named, or while its name order is still being
-#: found: a page's last id.
+#: A top level's cursor while its heads aren't named, or while its name order is still being found: a
+#: page's last id.
 ID_CURSOR = "~id:"
-#: Past this many types, a page of main's nodes in name order is one sorted pass, not a walk a type.
+#: Past this many types in a layer, a page of nodes in name order is one sorted pass of it, not a
+#: walk a type.
 WALKED_TYPES = 200
 #: How many of a draft's top-level nodes, or of its nodes of some types, are kept in (name, id)
 #: order once a version of the draft (:class:`Orders`): its pages are slices of them. Past them a
 #: page is found as before. As many as a view's health check reads of a top level.
 KEPT = 20_000
-#: How long the first page of main's top level waits for its name order (:class:`Orders`), a pass
-#: over every node once a version, before it answers in id order instead (:data:`ID_CURSOR`): at
-#: millions of nodes the pass takes longer than a reader should wait.
-MAIN_ORDER_WAIT_SECS = 5.0
-#: How long after finding main's name order failed it isn't tried again; its first pages are in id
-#: order meanwhile.
-MAIN_ORDER_RETRY_SECS = 300.0
+#: How long the first page of a top level waits for its name order (:class:`Orders`), found once a
+#: version, before it answers in id order instead (:data:`ID_CURSOR`): at millions of nodes finding
+#: it takes longer than a reader should wait, and a draft an import is writing has a new version
+#: every few seconds.
+ORDER_WAIT_SECS = 5.0
+#: How long after finding a top level's name order failed it isn't tried again; its first pages are
+#: in id order meanwhile.
+ORDER_RETRY_SECS = 300.0
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +90,7 @@ class Draft:
     base: int       # the draft's branch point on main; main's head, for main
     moved: bool     # main committed after it
     head: Optional[str] = None   # the draft's newest commit: what a version of its state is named by
-    names: bool = False   # main's heads carry their names, indexed (heads_identity.names_usable)
+    names: bool = False   # the graph's heads carry their names, indexed (heads_identity.names_usable)
 
     @property
     def main(self) -> bool:
@@ -108,7 +110,7 @@ async def draft_of(s, graph_id: str, branch_id: str, main_id: str,
         return None
     base = branch.base_commit_seq or 0
     return Draft(graph_id, branch_id, main_id, base, (graph.main_head_commit_seq or 0) > base,
-                 branch.head_commit_id)
+                 branch.head_commit_id, names=await heads_identity.names_usable(s, [graph_id]))
 
 
 async def reader_of(s, graph_id: str, branch_id: str, main_id: str,
@@ -218,7 +220,7 @@ def _layers(d: Draft, kind: str) -> List[str]:
     """The draft's state of ``kind`` (``node``/``edge``), nearest layer first, as row sources of the
     same columns: ``eid, vid`` (its version row), ``dead``, a node's ``urn, etype``, an edge's
     ``src, tgt, ltype``. What main changed after the branch point comes from ``moved_<kind>s``
-    (:func:`_with`)."""
+    (:func:`_moved`)."""
     heads = (f"SELECT h.entity_id AS eid, h.head_version_id AS vid, h.is_tombstone AS dead, h.urn, "
              f"h.entity_type AS etype, h.source_entity_id AS src, h.target_entity_id AS tgt, "
              f"h.edge_type AS ltype FROM {_HEADS} h WHERE h.graph_id = :g AND h.entity_kind = '{kind}'")
@@ -232,24 +234,24 @@ def _layers(d: Draft, kind: str) -> List[str]:
     return [f"{heads} AND h.branch_id = :d", main, f"SELECT * FROM moved_{kind}s"]
 
 
-def _with(d: Draft) -> str:
+def _moved(d: Draft) -> List[str]:
     """What main changed after the draft branched, as it stood at the branch point, a kind each
-    (computed once a statement): one backward probe of each such entity's history, left out
-    where the draft wrote it."""
+    (common table expressions, computed once a statement that reads them): one backward probe of
+    each such entity's history, left out where the draft wrote it."""
     if not d.moved:
-        return ""
+        return []
     cols = {"node": "v.urn, v.entity_type AS etype, NULL::text AS src, NULL::text AS tgt, "
                     "NULL::text AS ltype",
             "edge": "NULL::text AS urn, NULL::text AS etype, NULLIF(v.source_entity_id, '') AS src, "
                     "NULLIF(v.target_entity_id, '') AS tgt, v.edge_type AS ltype"}
-    return "WITH " + ", ".join(
+    return [
         f"moved_{kind}s AS MATERIALIZED (SELECT r.* FROM (SELECT DISTINCT entity_id FROM {v} "
         f"WHERE graph_id = :g AND branch_id = :m AND commit_seq > :base) mv CROSS JOIN LATERAL ("
         f"SELECT v.entity_id AS eid, v.id AS vid, v.op = 'delete' AS dead, {cols[kind]} FROM {v} v "
         f"WHERE v.graph_id = :g AND v.entity_id = mv.entity_id AND v.branch_id = :m "
         f"AND v.commit_seq <= :base ORDER BY v.commit_seq DESC, v.created_at DESC LIMIT 1) r "
         f"WHERE {_unwritten('r.eid')})"
-        for kind, v in _VERSIONS.items()) + " "
+        for kind, v in _VERSIONS.items()]
 
 
 def _over(d: Draft, kind: str, cols: str, where: str, tail: str = "") -> str:
@@ -269,8 +271,12 @@ def _name(vid: str) -> str:
     return f"{_raw_name(vid)} COLLATE \"C\""
 
 
-async def _rows(s, d: Draft, sql: str, **params) -> list:
-    sql = _with(d) + sql
+async def _rows(s, d: Draft, sql: str, *, ctes: Sequence[str] = (), **params) -> list:
+    """``sql``'s rows, after what main changed since a draft's branch point (:func:`_moved`) and
+    ``ctes``, more common table expressions, recursive ones among them."""
+    defs = [*_moved(d), *ctes]
+    if defs:
+        sql = f"{'WITH RECURSIVE' if ctes else 'WITH'} {', '.join(defs)} {sql}"
     used = set(re.findall(r"(?<!:):(\w+)", sql))
     values = {"g": d.graph_id, "d": d.draft_id, "m": d.main_id, "base": d.base, **params}
     values = {k: (list(v) if isinstance(v, (list, tuple, set, frozenset)) else v)
@@ -314,19 +320,27 @@ def _by_name(d: Draft, where: str, after: str = "") -> str:
         for layer in _layers(d, "node"))
 
 
+def _unnamed_draft(d: Draft) -> bool:
+    """A draft whose heads carry no names: each of its layers is sorted by the names of their
+    version rows, as before."""
+    return not d.main and not d.names
+
+
 async def node_page(s, d: Draft, *, types=None, urns=None, q: str = "", offset: int = 0,
                     limit: int = 100) -> List[str]:
-    """The ids of a page of the draft's live nodes in (name, id) order, as
-    ``get_nodes_from_state`` cuts it. Of main: :func:`_main_page`'s order, ``q`` as typed."""
-    if d.main:
-        return [eid for eid, _nm in await _main_page(s, d, types=types, urns=urns, q=q,
-                                                     offset=offset, limit=limit)]
-    params: dict = {}
-    where = _node_where(types, urns, q, params)
-    rows = await _rows(s, d, f"SELECT eid FROM ({_by_name(d, where)}) t "
-                             f"ORDER BY nm, eid COLLATE \"C\" LIMIT :limit OFFSET :offset",
-                       k=offset + limit, limit=limit, offset=offset, **params)
-    return [r[0] for r in rows]
+    """The ids of a page of the reader's live nodes, as ``get_nodes_from_state`` cuts it: of a type
+    among ``types``, by ``urns``, found by ``q`` as typed (:func:`_page`). Of a draft whose heads
+    carry no names, in (name, id) order, ``q`` held by a name, qualified name or urn."""
+    q = q.strip()
+    if _unnamed_draft(d):
+        params: dict = {}
+        where = _node_where(types, urns, q.lower(), params)
+        rows = await _rows(s, d, f"SELECT eid FROM ({_by_name(d, where)}) t "
+                                 f"ORDER BY nm, eid COLLATE \"C\" LIMIT :limit OFFSET :offset",
+                           k=offset + limit, limit=limit, offset=offset, **params)
+        return [r[0] for r in rows]
+    return [eid for eid, _nm in await _page(s, d, types=types, urns=urns, q=q, offset=offset,
+                                            limit=limit)]
 
 
 def _uncontained(d: Draft) -> str:
@@ -338,20 +352,23 @@ def _uncontained(d: Draft) -> str:
 
 
 async def top_level_page(s, d: Draft, *, cset: Collection[str], types=None, q: str = "",
-                         cursor: Optional[str] = None, limit: int = 100) -> List[Tuple[str, str]]:
-    """Up to ``limit + 1`` of the draft's top-level nodes (no live containment edge points at them)
-    after ``cursor``, as ``[(id, name)]`` in (name, id) order. ``cursor``: a page's last (name, id)
-    (:func:`cursor_after`), or a name, as the log's reader pages. Of main: :func:`_main_page`'s
-    order, ``q`` as typed."""
-    if d.main:
-        return await _main_page(s, d, types=types, q=q, cset=cset, cursor=cursor, limit=limit + 1)
+                         cursor: Optional[str] = None,
+                         limit: int = 100) -> List[Tuple[str, Optional[str]]]:
+    """Up to ``limit + 1`` of the reader's top-level nodes (no live containment edge points at them)
+    after ``cursor``, as ``[(id, name)]``: :func:`_page`'s order and cursors, ``q`` as typed. Of a
+    draft whose heads carry no names, in (name, id) order, ``q`` held by a name, qualified name or
+    urn, and ``cursor`` a page's last (name, id) (:func:`cursor_after`) or a name, as the log's
+    reader pages; after an id cursor, in id order."""
+    q = q.strip()
+    if not _unnamed_draft(d) or not (q or not (cursor or "").startswith(ID_CURSOR)):
+        return await _page(s, d, types=types, q=q, cset=cset, cursor=cursor, limit=limit + 1)
     params: dict = {"cset": [t.upper() for t in cset]}
-    where = f"{_node_where(types, None, q, params)} AND {_uncontained(d)}"
+    where = f"{_node_where(types, None, q.lower(), params)} AND {_uncontained(d)}"
     after = ""
     if cursor is not None and cursor.startswith(CURSOR):
         params["cn"], params["ci"] = json.loads(cursor[len(CURSOR):])
         after = "WHERE (w.nm > :cn OR (w.nm = :cn AND w.eid COLLATE \"C\" > :ci))"
-    elif cursor:
+    elif cursor and not cursor.startswith(ID_CURSOR):
         params["cn"] = cursor
         after = "WHERE w.nm > :cn"
     rows = await _rows(s, d, f"SELECT eid, nm FROM ({_by_name(d, where, after)}) t "
@@ -360,165 +377,268 @@ async def top_level_page(s, d: Draft, *, cset: Collection[str], types=None, q: s
 
 
 def cursor_after(name: Optional[str], eid: str) -> str:
-    """The cursor of the page after a row ``(id, name)``; a name of ``None``: main's id order."""
+    """The cursor of the page after a row ``(id, name)``; a name of ``None``: id order."""
     return ID_CURSOR + eid if name is None else CURSOR + json.dumps([name, eid])
 
 
 # --------------------------------------------------------------------------- #
-# main, read at its head                                                       #
+# a page through the heads' indexes: main's, and a draft's over main's         #
 # --------------------------------------------------------------------------- #
-def _main_nodes() -> str:
-    """Main's live node heads ``h``, as the names indexes' predicate states them."""
-    return (f"{_HEADS} h WHERE h.graph_id = :g AND h.branch_id = :d AND h.entity_kind = 'node' "
-            f"AND NOT h.is_tombstone")
+@dataclass(frozen=True)
+class _Heads:
+    """A layer of the reader's state that is head pointers: those of the branch ``branch`` names
+    (``:d``, ``:m``). Main's under a draft (``shadowed``) leave out what the draft wrote and, once
+    main moved on (``at_base``), what main changed since the branch point: ``moved_<kind>s`` has
+    that, as it stood then (:func:`_moved`)."""
+    branch: str
+    shadowed: bool = False
+    at_base: bool = False
 
 
-def _nm(d: Draft) -> str:
-    """Main's head ``h``'s name for ordering: the name it carries, once its heads are named."""
-    return 'h.display_name COLLATE "C"' if d.names else _name("h.head_version_id")
+def _heads_layers(d: Draft) -> List[_Heads]:
+    """The reader's layers of head pointers, nearest first: main's own; a draft's, then main's."""
+    if d.main:
+        return [_Heads(":d")]
+    return [_Heads(":d"), _Heads(":m", shadowed=True, at_base=d.moved)]
 
 
-def _lk(d: Draft) -> str:
-    """Main's head ``h``'s lowercased name for ordering: ``ix_heads_name_prefix``'s key."""
-    return ('lower(h.display_name) COLLATE "C"' if d.names
-            else f"lower({_raw_name('h.head_version_id')}) COLLATE \"C\"")
+def _of(layer: _Heads, kind: str, a: str) -> str:
+    """The head pointers ``a`` of ``kind`` in ``layer``. What the draft wrote is left out of main's by
+    a probe of the draft's primary key a row (``OFFSET 0`` keeps it a probe, not a join), so a walk
+    of an index stays a walk, in its order."""
+    cond = f"{a}.graph_id = :g AND {a}.branch_id = {layer.branch} AND {a}.entity_kind = '{kind}'"
+    if layer.shadowed:
+        cond += (f" AND NOT EXISTS (SELECT 1 FROM {_HEADS} x WHERE x.graph_id = :g "
+                 f"AND x.branch_id = :d AND x.entity_id = {a}.entity_id OFFSET 0)")
+    if layer.at_base:
+        cond += (f" AND (SELECT v.commit_seq FROM {_VERSIONS[kind]} v WHERE v.graph_id = :g "
+                 f"AND v.id = {a}.head_version_id) <= :base")
+    return cond
 
 
-def _main_uncontained() -> str:
-    """No live edge of a containment type (``:cset``, upper case) points at main's head ``h``."""
-    return (f"NOT EXISTS (SELECT 1 FROM {_HEADS} e WHERE e.graph_id = :g AND e.branch_id = :d "
-            f"AND e.target_entity_id = h.entity_id AND e.target_entity_id IS NOT NULL "
-            f"AND NOT e.is_tombstone AND upper(e.edge_type) = ANY(:cset))")
+def _uncontained_at(d: Draft, col: str) -> str:
+    """No live edge of a containment type (``:cset``, upper case) points at the node ``col`` in the
+    reader's state: a probe of ``ix_heads_target`` a layer of heads, and what main changed since the
+    branch point."""
+    conds = [f"NOT EXISTS (SELECT 1 FROM {_HEADS} e WHERE {_of(layer, 'edge', 'e')} "
+             f"AND e.target_entity_id = {col} AND NOT e.is_tombstone "
+             f"AND upper(e.edge_type) = ANY(:cset) OFFSET 0)" for layer in _heads_layers(d)]
+    if d.moved:
+        conds.append(f"NOT EXISTS (SELECT 1 FROM moved_edges e WHERE e.tgt = {col} AND NOT e.dead "
+                     f"AND upper(e.ltype) = ANY(:cset))")
+    return " AND ".join(conds)
 
 
-async def _main_types(s, d: Draft) -> List[Optional[str]]:
-    """Main's live node types, a probe of ``ix_heads_names`` each (a skip scan), and ``None`` when
-    a node has none. Past :data:`WALKED_TYPES`, one more than that."""
-    first = f"SELECT h.entity_type FROM {_main_nodes()} AND h.entity_type IS NOT NULL"
-    sql = (f"WITH RECURSIVE t(x, n) AS ((SELECT ty.entity_type, 1 FROM ({first} "
-           f"ORDER BY h.entity_type LIMIT 1) ty) UNION ALL SELECT (SELECT h.entity_type "
-           f"FROM {_main_nodes()} AND h.entity_type > t.x ORDER BY h.entity_type LIMIT 1), t.n + 1 "
-           f"FROM t WHERE t.x IS NOT NULL AND t.n <= :most) "
-           f"SELECT x FROM t WHERE x IS NOT NULL UNION ALL "
-           f"SELECT NULL WHERE EXISTS (SELECT 1 FROM {_main_nodes()} AND h.entity_type IS NULL)")
-    return [r[0] for r in await _rows(s, d, sql, most=WALKED_TYPES)]
+def _cols(d: Draft, a: str, order: str) -> Dict[str, str]:
+    """What :func:`_page`'s conditions name, of a head ``h`` or a row ``c`` of ``moved_nodes``: its
+    ``eid``, ``etype``, ``urn`` and qualified name (``qn``), the ``key`` it is ordered by in
+    ``order``, its lowercased name (``lname``), and that it is top-level (``uncontained``). A head's
+    names are the ones it carries once the heads are named; else, and a moved row's, its version
+    row's, read by key."""
+    if a == "h":
+        cols = {"eid": "h.entity_id", "etype": "h.entity_type", "urn": "h.urn",
+                "qn": "h.qualified_name"}
+        named, vid = d.names, "h.head_version_id"
+    else:
+        cols = {"eid": "c.eid", "etype": "c.etype", "urn": "c.urn",
+                "qn": f"(SELECT n.qualified_name FROM {_NV} n WHERE n.graph_id = :g AND n.id = c.vid)"}
+        named, vid = False, "c.vid"
+    name = 'h.display_name COLLATE "C"' if named else _name(vid)
+    lname = 'lower(h.display_name) COLLATE "C"' if named else f'lower({_raw_name(vid)}) COLLATE "C"'
+    cols.update(key={"id": "NULL::text", "name": name, "lower": lname}[order], lname=lname,
+                uncontained=_uncontained_at(d, cols["eid"]))
+    return cols
+
+
+#: A node's lowercased name starts with ``:q``'s: a range of ``ix_heads_name_prefix`` for a head.
+_PREFIX = ('{lname} >= lower(CAST(:q AS text)) COLLATE "C" '
+           'AND {lname} < (lower(CAST(:q AS text)) || chr(1114111)) COLLATE "C"')
+#: A node's lowercased name is ``:q``'s.
+_EXACT = '{lname} = lower(CAST(:q AS text)) COLLATE "C"'
+
+
+async def _types(s, d: Draft) -> List[Optional[str]]:
+    """The reader's node types: a probe of ``ix_heads_names`` each, a layer of heads (a skip scan),
+    and those of what main changed since the branch point; ``None`` when a node has none. Past
+    :data:`WALKED_TYPES` in a layer, one more than that. Main's layer may give a type no node of the
+    draft's state is of (main's of a node the draft deleted): a walk of it finds nothing."""
+    scans, parts, nulls = [], [], []
+    for i, layer in enumerate(_heads_layers(d)):
+        nodes = (f"{_HEADS} h WHERE h.graph_id = :g AND h.branch_id = {layer.branch} "
+                 f"AND h.entity_kind = 'node' AND NOT h.is_tombstone")
+        scans.append(
+            f"t{i}(x, n) AS ((SELECT ty.entity_type, 1 FROM (SELECT h.entity_type FROM {nodes} "
+            f"AND h.entity_type IS NOT NULL ORDER BY h.entity_type LIMIT 1) ty) UNION ALL "
+            f"SELECT (SELECT h.entity_type FROM {nodes} AND h.entity_type > t{i}.x "
+            f"ORDER BY h.entity_type LIMIT 1), t{i}.n + 1 FROM t{i} "
+            f"WHERE t{i}.x IS NOT NULL AND t{i}.n <= :most)")
+        parts.append(f"SELECT x FROM t{i} WHERE x IS NOT NULL")
+        nulls.append(f"EXISTS (SELECT 1 FROM {nodes} AND h.entity_type IS NULL)")
+    if d.moved:
+        parts.append("SELECT etype FROM moved_nodes WHERE NOT dead AND etype IS NOT NULL")
+        nulls.append("EXISTS (SELECT 1 FROM moved_nodes WHERE NOT dead AND etype IS NULL)")
+    sql = f"{' UNION '.join(parts)} UNION ALL SELECT NULL WHERE {' OR '.join(nulls)}"
+    return [r[0] for r in await _rows(s, d, sql, ctes=scans, most=WALKED_TYPES)]
 
 
 def _by_type(types: Sequence[Optional[str]], params: dict) -> List[str]:
-    """A condition on main's head ``h`` for each of ``types`` (``None``: of no type); past
+    """A condition on a node's type (``{etype}``) for each of ``types`` (``None``: of no type); past
     :data:`WALKED_TYPES`, one for them all."""
     if len(types) > WALKED_TYPES:
         params["types"] = [t for t in types if t is not None]
-        some = "h.entity_type = ANY(:types)"
-        return [f"({some} OR h.entity_type IS NULL)" if None in types else some]
+        return ["({etype} = ANY(:types) OR {etype} IS NULL)" if None in types
+                else "{etype} = ANY(:types)"]
     conds = []
     for i, t in enumerate(types):
         if t is None:
-            conds.append("h.entity_type IS NULL")
+            conds.append("{etype} IS NULL")
         else:
             params[f"t{i}"] = t
-            conds.append(f"h.entity_type = :t{i}")
+            conds.append(f"{{etype}} = :t{i}")
     return conds
 
 
-async def _main_page(s, d: Draft, *, types=None, urns=None, q: str = "", cset=None,
-                     cursor: Optional[str] = None, offset: int = 0,
-                     limit: int = 100) -> List[Tuple[str, Optional[str]]]:
-    """``limit`` of main's live nodes after ``offset``, as ``[(id, name)]``: of a type among
-    ``types``, by ``urns``, found by ``q`` (:func:`_found`), top-level when ``cset`` is given (no
-    live containment edge points at them), and after ``cursor`` (:func:`cursor_after`).
+async def _page(s, d: Draft, *, types=None, urns=None, q: str = "", cset=None,
+                cursor: Optional[str] = None, offset: int = 0, limit: int = 100,
+                exact: bool = False, ids: bool = True) -> List[Tuple[str, Optional[str]]]:
+    """``limit`` of the reader's live nodes after ``offset``, as ``[(id, name)]``: of a type among
+    ``types``, by ``urns``, found by ``q`` (names that start with it, whatever their case — that are
+    it, ``exact`` — and, ``ids``, exact urns and qualified names), top-level when ``cset`` is given
+    (no live containment edge points at them), and after ``cursor`` (:func:`cursor_after`).
 
-    In (name, id) order once main's heads are named: a walk of ``ix_heads_names`` a type, merged,
-    from the cursor on. Found by ``q``, in (lowercased name, id) order, the name in a row being the
-    lowercased one. Until then in id order, the primary key's, with no name (a cursor that is no
-    id reads from the start): a name order would be a pass over every node."""
-    params: dict = {"k": limit, "o": offset}
-    where: List[str] = []
+    Each layer of the reader's state is walked on its own, in the order of an index of its heads,
+    and cut short at the page; the few rows the walks give are then sorted. A walk of main's heads
+    under a draft leaves out what the draft wrote a row at a time, so it stays a walk: a draft
+    costs its changes, not main's size. What main changed since a draft's branch point is sorted
+    whole, as it stood then.
+
+    The order: found by ``q``, (lowercased name, id), a row's name the lowercased one; else, while
+    the heads carry their names (:attr:`Draft.names`), (name, id), a walk of ``ix_heads_names`` a
+    type; else, and after an id cursor, id order, the primary key's, with no name (a cursor that is
+    no id reads from the start). Until the heads are named, ``q`` finds exact urns and qualified
+    names only: how names start would be a pass over every node."""
+    found = bool(q) or urns is not None
+    by_id = not found and (not d.names or (cursor or "").startswith(ID_CURSOR))
+    order = "lower" if q else "id" if by_id else "name"
+    params: dict = {"k": limit, "o": offset, "ko": limit + offset}
+    conds: List[str] = []
+    if urns is not None:
+        conds.append("{urn} = ANY(:urns) AND {urn} IS NOT NULL")
+        params["urns"] = list(urns)
     if cset is not None:
-        where.append(_main_uncontained())
+        conds.append("{uncontained}")
         params["cset"] = [t.upper() for t in cset]
-    if q or urns is not None:
-        if urns is not None:
-            where.append("h.urn = ANY(:urns) AND h.urn IS NOT NULL")
-            params["urns"] = list(urns)
-        if types is not None:
-            where.append("h.entity_type = ANY(:types)")
-            params["types"] = list(types)
-        return await _main_found(s, d, q, where, params, cursor)
-    if not d.names or (cursor or "").startswith(ID_CURSOR):
-        # Main's id order: a walk of the primary key.
-        if types is not None:
-            where.append("h.entity_type = ANY(:types)")
-            params["types"] = list(types)
+    if order == "id":
         if (cursor or "").startswith(ID_CURSOR):
-            where.append("h.entity_id > :ci")
+            conds.append("{eid} > :ci")
             params["ci"] = cursor[len(ID_CURSOR):]
-        sql = (f"SELECT h.entity_id, NULL::text FROM {_main_nodes()} "
-               f"{''.join(' AND ' + w for w in where)} ORDER BY h.entity_id LIMIT :k OFFSET :o")
-        return [(r[0], r[1]) for r in await _rows(s, d, sql, **params)]
-    if cursor is not None and cursor.startswith(CURSOR):
+    elif cursor is not None and cursor.startswith(CURSOR):
         params["cn"], params["ci"] = json.loads(cursor[len(CURSOR):])
-        where.append('(h.display_name COLLATE "C", h.entity_id COLLATE "C") '
-                     '> (CAST(:cn AS text), CAST(:ci AS text))')
-    elif cursor:
-        params["cn"] = cursor
-        where.append('h.display_name COLLATE "C" > CAST(:cn AS text)')
-    if types is None:
-        types = await _main_types(s, d)
-    if not types:
-        return []
-    conds = _by_type(sorted(set(types), key=lambda t: (t is None, t or "")), params)
-    # Each type's walk is ordered and cut short on its own, then the few rows they give are sorted:
-    # Postgres can't merge walks of a partitioned table in their index's order, so the walks alone
-    # would be a sort of every node of every type.
-    params["ko"] = limit + offset
-    walks = " UNION ALL ".join(
-        f"(SELECT h.entity_id AS eid, h.display_name AS nm FROM {_main_nodes()} "
-        f"AND {c}{''.join(' AND ' + w for w in where)} "
-        f'ORDER BY h.display_name COLLATE "C", h.entity_id COLLATE "C" LIMIT :ko)' for c in conds)
-    sql = f'SELECT eid, nm FROM ({walks}) t ORDER BY nm COLLATE "C", eid COLLATE "C" LIMIT :k OFFSET :o'
-    return [(r[0], r[1]) for r in await _rows(s, d, sql, **params)]
-
-
-def _prefix() -> str:
-    """Main's head ``h``'s lowercased name starts with ``:q``'s: a range of ``ix_heads_name_prefix``."""
-    lk = 'lower(h.display_name) COLLATE "C"'
-    return (f"{lk} >= lower(CAST(:q AS text)) COLLATE \"C\" "
-            f"AND {lk} < (lower(CAST(:q AS text)) || chr(1114111)) COLLATE \"C\"")
-
-
-async def _main_found(s, d: Draft, q: str, where: List[str], params: dict,
-                      cursor: Optional[str]) -> List[Tuple[str, Optional[str]]]:
-    """:func:`_main_page` by ``q`` or urns (``where`` holds them): main's live nodes whose name
-    starts with ``q``, whatever its case (once main's heads are named), or whose urn or qualified
-    name is ``q``, in (lowercased name, id) order; by urns alone, in (name, id) order."""
-    if not q:
-        order = _nm(d)
-    else:
-        order = _lk(d)
-        params["q"] = q
-    if cursor is not None and cursor.startswith(CURSOR):
-        params["cn"], params["ci"] = json.loads(cursor[len(CURSOR):])
-        where = [*where, f'({order}, h.entity_id COLLATE "C") > (CAST(:cn AS text), CAST(:ci AS text))']
+        conds.append('({key}, {eid} COLLATE "C") > (CAST(:cn AS text), CAST(:ci AS text))')
     elif cursor and not cursor.startswith(ID_CURSOR):
         params["cn"] = cursor
-        where = [*where, f"{order} > CAST(:cn AS text)"]
-    and_where = "".join(" AND " + w for w in where)
-    if not q:
-        branches = [f"SELECT h.entity_id AS eid, {order} AS nm FROM {_main_nodes()}{and_where}"]
-    else:
-        # Each match a range of its own index, so none is a pass over the graph's nodes.
-        branches = [f"SELECT h.entity_id AS eid, {order} AS nm FROM {_main_nodes()} "
-                    f"AND h.{col} = :q AND h.{col} IS NOT NULL{and_where}"
-                    for col in ("urn", "qualified_name")]
+        conds.append("{key} > CAST(:cn AS text)")
+    typed: List[str] = []
+    if types is not None:
+        params["types"] = list(types)
+        typed = ["{etype} = ANY(:types)"]
+    # Each head's walk: a match of ``q``, a range of its own index; else a type's walk of
+    # ``ix_heads_names``, ordered and cut short on its own, the few rows they give then sorted —
+    # Postgres can't merge walks of a partitioned table in their index's order, so the walks alone
+    # would be a sort of every node of every type.
+    walks, heads_typed = ["TRUE"], typed
+    named = _EXACT if exact else _PREFIX
+    if q:
+        params["q"] = q
+        walks = ["{urn} = :q AND {urn} IS NOT NULL", "{qn} = :q AND {qn} IS NOT NULL"] if ids else []
         if d.names:
-            params["ko"] = params["k"] + params["o"]
-            branches.append(f"SELECT h.entity_id AS eid, {order} AS nm FROM {_main_nodes()} "
-                            f"AND {_prefix()}{and_where} "
-                            f'ORDER BY {order}, h.entity_id COLLATE "C" LIMIT :ko')
-    sql = (f"SELECT eid, nm FROM ({' UNION '.join(f'({b})' for b in branches)}) t "
-           f'ORDER BY nm, eid COLLATE "C" LIMIT :k OFFSET :o')
+            walks.append(named)
+        if not walks:
+            return []
+    elif order == "name" and urns is None:
+        walked = list(types) if types is not None else await _types(s, d)
+        if not walked:
+            return []
+        walks, heads_typed = _by_type(sorted(set(walked), key=lambda t: (t is None, t or "")),
+                                      params), []
+    sort = "{eid}" if order == "id" else '{key}, {eid} COLLATE "C"'
+    branches = []
+    for layer in _heads_layers(d):
+        h = _cols(d, "h", order)
+        for walk in walks:
+            where = " AND ".join([walk, *heads_typed, *conds]).format(**h)
+            branches.append(f"(SELECT h.entity_id AS eid, {h['key']} AS nm FROM {_HEADS} h "
+                            f"WHERE {_of(layer, 'node', 'h')} AND NOT h.is_tombstone AND {where} "
+                            f"ORDER BY {sort.format(**h)} LIMIT :ko)")
+    if d.moved:
+        c = _cols(d, "c", order)
+        match = ("(" + " OR ".join(f"({w})" for w in [*walks[:2 if ids else 0], named]) + ")"
+                 if q else "TRUE")
+        where = " AND ".join([match, *typed, *conds]).format(**c)
+        branches.append(f"(SELECT c.eid, {c['key']} AS nm FROM moved_nodes c WHERE NOT c.dead "
+                        f"AND {where} ORDER BY {sort.format(**c)} LIMIT :ko)")
+    final = "eid" if order == "id" else 'nm, eid COLLATE "C"'
+    sql = (f"SELECT eid, nm FROM ({(' UNION ' if found else ' UNION ALL ').join(branches)}) t "
+           f"ORDER BY {final} LIMIT :k OFFSET :o")
     return [(r[0], r[1]) for r in await _rows(s, d, sql, **params)]
+
+
+async def found_page(s, d: Draft, q: str, *, after: Optional[Tuple[str, str]] = None,
+                     exact: bool = False, ids: bool = True, limit: int) -> List[Tuple[str, str]]:
+    """``limit`` of the reader's live nodes found by ``q`` after ``after``, a row of them, as
+    ``[(id, lowercased name)]`` in that order: :func:`_page`'s search, which ``POST /graph/search``
+    makes too. Only once the heads carry their names: else ``[]``."""
+    if not d.names or not q.strip():
+        return []
+    cursor = CURSOR + json.dumps([after[1], after[0]]) if after else None
+    return [(eid, nm or "") for eid, nm in await _page(s, d, q=q.strip(), cursor=cursor, limit=limit,
+                                                       exact=exact, ids=ids)]
+
+
+async def found_among(s, d: Draft, eids: Collection[str], q: str, *,
+                      after: Optional[Tuple[str, str]] = None, exact: bool = False,
+                      ids: bool = True, limit: int) -> List[Tuple[str, str]]:
+    """:func:`found_page`'s search among the live nodes ``eids`` only, in its order and after its
+    cursors: a few nodes (a container's, those on screen), each read by key, rather than a walk of
+    every name that drops those elsewhere. Only once the heads carry their names: else ``[]``."""
+    q = q.strip()
+    if not d.names or not q or not eids:
+        return []
+    by_key = f"FROM {_NV} n WHERE n.graph_id = :g AND n.id = c.vid"
+    cols = (f'c.eid, (SELECT lower(n.display_name) {by_key}) COLLATE "C" AS nm, c.urn, '
+            f"(SELECT n.qualified_name {by_key}) AS qn")
+    match = [(_EXACT if exact else _PREFIX).format(lname="w.nm")]
+    if ids:
+        match += ["(w.urn = :q AND w.urn IS NOT NULL)", "(w.qn = :q AND w.qn IS NOT NULL)"]
+    cond, params = f"({' OR '.join(match)})", {"ids": list(eids), "q": q, "k": limit}
+    if after is not None:
+        params["ci"], params["cn"] = after
+        cond += ' AND (w.nm, w.eid COLLATE "C") > (CAST(:cn AS text), CAST(:ci AS text))'
+    nodes = _over(d, "node", cols, "NOT c.dead AND c.eid = ANY(:ids)")
+    rows = await _rows(s, d, f"SELECT w.eid, w.nm FROM ({nodes}) w WHERE {cond} "
+                             f'ORDER BY w.nm, w.eid COLLATE "C" LIMIT :k', **params)
+    return [(eid, nm or "") for eid, nm in rows]
+
+
+async def subtree(s, d: Draft, roots: Collection[str], cset: Collection[str], depth: int,
+                  most: int) -> Optional[Set[str]]:
+    """The ids of the live nodes ``roots`` names (urns, or ``gv:<id>``) and of those within ``depth``
+    levels of live containment edges (``cset``) below them, a level at a time through the edges'
+    sources; ``None`` once they are more than ``most``."""
+    seen = await node_ids(s, d, list(roots))
+    level, upper = set(seen), [t.upper() for t in cset]
+    where = "c.src = ANY(:ids) AND c.src IS NOT NULL AND NOT c.dead AND upper(c.ltype) = ANY(:cset)"
+    for _ in range(depth):
+        if not level or len(seen) > most:
+            break
+        rows = await _rows(s, d, f"SELECT DISTINCT tgt FROM ({_over(d, 'edge', 'c.tgt', where)}) t "
+                                 f"WHERE tgt IS NOT NULL LIMIT :k",
+                           ids=list(level), cset=upper, k=most + 1)
+        if len(rows) > most:
+            return None
+        level = {r[0] for r in rows} - seen
+        seen |= level
+    return None if len(seen) > most else seen
 
 
 def _node_at(d: Draft, col: str) -> str:
@@ -526,7 +646,9 @@ def _node_at(d: Draft, col: str) -> str:
     newest version on main at the branch point (one backward probe). No row when it is none. Of
     main: its head."""
     if d.main:
-        return (f"SELECT {_nm(d)} AS nm FROM {_main_nodes()} AND h.entity_id = {col}")
+        nm = 'h.display_name COLLATE "C"' if d.names else _name("h.head_version_id")
+        return (f"SELECT {nm} AS nm FROM {_HEADS} h WHERE h.graph_id = :g AND h.branch_id = :d "
+                f"AND h.entity_kind = 'node' AND NOT h.is_tombstone AND h.entity_id = {col}")
     return (f"SELECT {_name('s.vid')} AS nm FROM ("
             f"(SELECT 0 AS o, h.head_version_id AS vid, h.is_tombstone AS dead, h.entity_kind AS kind "
             f"FROM {_HEADS} h WHERE h.graph_id = :g AND h.branch_id = :d AND h.entity_id = {col}) "

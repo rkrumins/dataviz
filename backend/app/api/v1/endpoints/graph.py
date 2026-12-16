@@ -2360,8 +2360,13 @@ def _graph_loading() -> Optional[HTTPException]:
     )
 
 
+#: How long a count of a graph FalkorDB is catching up on waits before asking again (Retry-After):
+#: the panel's own wait backs off to 15 s between asks (``rideOut.ts``).
+_CATCHING_UP_RETRY_SECS = 15
+
+
 def _map_not_implemented(
-    engine: ContextEngine, exc: NotImplementedError,
+    engine: ContextEngine, exc: NotImplementedError, *, wait_if_catching_up: bool = False,
 ) -> HTTPException:
     """Map a provider's deep-search refusal to 501.
 
@@ -2371,11 +2376,23 @@ def _map_not_implemented(
     FalkorDB. A bare ``NotImplementedError`` (a provider that simply has
     no deep-search implementation) keeps the developer-facing fallback
     naming the provider. A graph out of FalkorDB under residency is a 503
-    instead, while it loads (:func:`_graph_loading`).
+    instead, while it loads (:func:`_graph_loading`). So, with
+    ``wait_if_catching_up`` (the counts route), is a graph FalkorDB is
+    catching up on (``SearchCatchingUp``): the panel waits a 503 out and
+    asks again, where a 501 turned the view's counts off until reload.
     """
+    from backend.app.providers.versioned_branch_provider import SearchCatchingUp
+
     loading = _graph_loading()
     if loading is not None:
         return loading
+    if wait_if_catching_up and isinstance(exc, SearchCatchingUp):
+        return HTTPException(
+            status_code=503,
+            detail={"type": "graph_catching_up", "retryAfter": _CATCHING_UP_RETRY_SECS,
+                    "message": str(exc)},
+            headers={"Retry-After": str(_CATCHING_UP_RETRY_SECS)},
+        )
     return HTTPException(
         status_code=501,
         detail=str(exc) or (
@@ -2980,7 +2997,7 @@ async def search_counts(
     except ValidationError as exc:
         raise _map_validation_error(str(exc)) from exc
     except NotImplementedError as exc:
-        raise _map_not_implemented(engine, exc) from exc
+        raise _map_not_implemented(engine, exc, wait_if_catching_up=True) from exc
 
 
 @router.post("/search/catalog", response_model_by_alias=True)

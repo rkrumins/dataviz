@@ -738,11 +738,13 @@ NOTES: dict[str, tuple[str, str | None]] = {
     ),
     "GRAPHVER_DRAFT_PG_MAIN_MAX": (
         "Entities the published graph may hold for a draft past `GRAPHVER_DRAFT_OVERLAY_MAX` to be "
-        "read from Postgres. Read there, a draft's top level, type lists and search go through the "
-        "published graph's nodes too, which takes longer the larger it is: 12 s with a cold cache "
-        "at the default, 1,000,000, against the 15 s each statement may take "
-        "(`GRAPHVER_READ_STATEMENT_TIMEOUT_MS`). A draft of a larger graph is drawn over the "
-        "published graph at any size, as before.",
+        "read from Postgres; `0`, the default, whatever its size. Read there, a draft's top level, "
+        "type lists and search walk the names on the draft's heads and the published graph's, a "
+        "page at a time: a first view in about 5 s and each read after it in under 0.2 s, for "
+        "500,000 changes over a graph of 2 million, where drawn over the published graph it took "
+        "41 s and 1.4 GB in each web process. Until a graph's heads carry their names, a draft of "
+        "a graph of more than 1,000,000 is drawn over it, as before. A number puts a cap back: a "
+        "draft of a larger graph is then drawn over the published graph at any size.",
         None,
     ),
     "GRAPHVER_CHANGE_INDEX_STATEMENT_TIMEOUT_MS": (
