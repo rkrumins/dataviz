@@ -11,7 +11,9 @@
  * data changes, and for a while after (marked ``stale``, with ``asOf``).
  */
 import type { RemoteGraphProvider } from '@/providers/RemoteGraphProvider'
-import type { CatalogSubject, SearchCatalogResult } from '@/types/search'
+import type { CatalogSubject, SearchCatalogRequest, SearchCatalogResult } from '@/types/search'
+
+import { rideOut, waitsOut } from './rideOut'
 
 
 /** How long each request lets the server read before answering. */
@@ -28,8 +30,11 @@ const MAX_REQUESTS = 900
  * server's default, entities, is left unsaid). ``refresh`` reads the view
  * again rather than taking the catalog the server has at hand.
  * ``valuesFor`` lists every value the catalog keeps for that one key (up
- * to 1,000), not only the 20 most held. Rejects when aborted or a request
- * fails.
+ * to 1,000), not only the 20 most held. A graph that can't answer just
+ * yet — still loading, as while FalkorDB catches up on it, or busy — is
+ * asked again for up to three minutes (``rideOut``), ``onWaiting`` told
+ * each time. Rejects when aborted, when a request fails otherwise, or when
+ * that wait runs out.
  */
 export async function followCatalog(
     provider: RemoteGraphProvider,
@@ -40,18 +45,27 @@ export async function followCatalog(
         refresh?: boolean
         valuesFor?: string
         onUpdate?: (catalog: SearchCatalogResult) => void
+        onWaiting?: () => void
     } = {},
 ): Promise<SearchCatalogResult> {
     let sessionId: string | undefined
     for (let request = 0; request < MAX_REQUESTS; request++) {
-        const answer = await provider.searchCatalog({
+        const body: SearchCatalogRequest = {
             scope: { viewId, scopeMode: 'view' },
             ...(opts.subject === 'relationships' ? { subject: opts.subject } : {}),
             waitMs: WAIT_MS,
             ...(sessionId ? { sessionId } : {}),
             ...(opts.refresh && request === 0 ? { refresh: true } : {}),
             ...(opts.valuesFor ? { valuesFor: opts.valuesFor } : {}),
-        }, { signal: opts.signal })
+        }
+        const answer = await rideOut(async () => {
+            try {
+                return await provider.searchCatalog(body, { signal: opts.signal })
+            } catch (err) {
+                if (waitsOut(err) && !opts.signal?.aborted) opts.onWaiting?.()
+                throw err
+            }
+        }, opts.signal)
         opts.onUpdate?.(answer)
         if (answer.status === 'complete') return answer
         sessionId = answer.sessionId

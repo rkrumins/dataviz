@@ -2377,9 +2377,10 @@ def _map_not_implemented(
     no deep-search implementation) keeps the developer-facing fallback
     naming the provider. A graph out of FalkorDB under residency is a 503
     instead, while it loads (:func:`_graph_loading`). So, with
-    ``wait_if_catching_up`` (the counts route), is a graph FalkorDB is
-    catching up on (``SearchCatchingUp``): the panel waits a 503 out and
-    asks again, where a 501 turned the view's counts off until reload.
+    ``wait_if_catching_up`` (the counts and property-catalog routes), is a
+    graph FalkorDB is catching up on (``SearchCatchingUp``): the app waits
+    a 503 out and asks again, where a 501 turned the view's counts off
+    until reload, and its properties until the view changed.
     """
     from backend.app.providers.versioned_branch_provider import SearchCatchingUp
 
@@ -3027,7 +3028,7 @@ async def search_catalog(
             admit=_statement_admission(engine),
         ))
     except NotImplementedError as exc:
-        raise _map_not_implemented(engine, exc) from exc
+        raise _map_not_implemented(engine, exc, wait_if_catching_up=True) from exc
 
 
 @router.post("/search/exports", response_model_by_alias=True,

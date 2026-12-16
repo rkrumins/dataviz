@@ -266,6 +266,12 @@ describe('PropertyBrowser', () => {
         expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '20')
     })
 
+    it('says it waits for the graph while the graph is still loading, not that nothing is available', () => {
+        renderBrowser({ catalog: null, reading: 0, waiting: true })
+        expect(screen.getByText(/Waiting for the graph/)).toBeInTheDocument()
+        expect(screen.queryByText(/aren't available/)).not.toBeInTheDocument()
+    })
+
     it('says when a view has no catalog here, instead of offering to create a first property', () => {
         renderBrowser({ catalog: null, unavailable: true })
         expect(screen.getByText(/aren't available for this view here/)).toBeInTheDocument()

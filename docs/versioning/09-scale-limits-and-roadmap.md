@@ -834,12 +834,13 @@ text condition on a name or on everything, perhaps inside a container (the panel
 - **Anything else answers 501, as before:** "Search isn't available while the published graph is
   catching up". So does a fork's main, an earlier version, and a graph whose heads aren't named
   yet.
-- **Counts answer 503 while FalkorDB catches up** (`graph_catching_up`, `Retry-After: 15`;
-  `SearchCatchingUp`), for main, a large draft and an overlaid draft alike. The panel asks again,
-  backing off to 15 s, for up to 3 minutes, so counts come back by themselves once FalkorDB has
-  caught up. A 501 turned them off for that view until the page was reloaded. A fork's main still
-  answers 501, since waiting doesn't help it, and a graph out of FalkorDB answers
-  `graph_loading`, as before.
+- **Counts and the property catalog answer 503 while FalkorDB catches up** (`graph_catching_up`,
+  `Retry-After: 15`; `SearchCatchingUp`), for main, a large draft and an overlaid draft alike. The
+  app asks again, backing off to 15 s, for up to 3 minutes, so both come back by themselves once
+  FalkorDB has caught up; meanwhile the Properties panel says it's waiting for the graph. A 501
+  turned counts off for that view until the page was reloaded, and showed the view's properties
+  as unavailable until the view, branch or draft changed. A fork's main still answers 501, since
+  waiting doesn't help it, and a graph out of FalkorDB answers `graph_loading`, as before.
 
 **A large draft searches the published graph while FalkorDB serves it,** as an overlaid draft
 does, with the note that its own changes aren't searched. While FalkorDB can't, the draft is

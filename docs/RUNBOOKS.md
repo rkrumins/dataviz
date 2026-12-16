@@ -378,8 +378,9 @@ one that runs past [Longest read](/guide/versioned-graph-settings#database-readt
    - **The search panel's search box finds names that start with the text, and exact names,
      urns and qualified names,** with a note saying so. Other searches (properties,
      descriptions, relationships) say search isn't available until the graph has loaded. Counts
-     wait and come back by themselves once it has: they answer `503 graph_catching_up`, which
-     the panel retries for up to 3 minutes, and the next ask after that counts again.
+     and the Properties panel's property catalog wait and come back by themselves once it has:
+     they answer `503 graph_catching_up`, which the app retries for up to 3 minutes (the
+     Properties panel says it's waiting for the graph), and the next ask after that reads again.
    - **A draft past `GRAPHVER_DRAFT_OVERLAY_MAX` changes is read from Postgres too,** a page at a
      time, whatever the graph's size. To have drafts of graphs past a size overlaid instead, as
      before this release (each web process builds the whole draft: about 1.4 GB and 40 s for

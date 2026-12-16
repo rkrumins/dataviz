@@ -2,8 +2,8 @@
  * usePropertyCatalog — what the Properties tab shows while the view's
  * catalog is read: the read so far, then the complete catalog; a refresh
  * keeps the complete one until the new one is done; a refusal is
- * "unavailable", not an error; and a view's catalog never shows under
- * another view.
+ * "unavailable", not an error; a graph still loading is waited out; and a
+ * view's catalog never shows under another view.
  */
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -74,11 +74,32 @@ describe('usePropertyCatalog', () => {
         await waitFor(() => expect(result.current.catalog?.entities).toBe(120))
     })
 
-    it('reads a refusal as unavailable, not as an error', async () => {
-        searchCatalog.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+    it.each([403, 501])('reads a refusal (%i) as unavailable, not as an error', async (status) => {
+        searchCatalog.mockRejectedValueOnce(Object.assign(new Error('Refused'), { status }))
         const { result } = renderHook(() => usePropertyCatalog('view-1'))
         await waitFor(() => expect(result.current.unavailable).toBe(true))
         expect(result.current.error).toBeNull()
+    })
+
+    it('waits out a graph that is still loading — reading, not unavailable — and reads it once it can', async () => {
+        // A published graph FalkorDB is catching up on answers 503 with Retry-After. The panel said
+        // the view's properties weren't available until the view changed; it waits, then reads.
+        vi.useFakeTimers()
+        try {
+            searchCatalog
+                .mockRejectedValueOnce(Object.assign(new Error('API Error 503'), { status: 503, retryAfterMs: 15_000 }))
+                .mockResolvedValueOnce(answer({ entities: 100 }))
+            const { result } = renderHook(() => usePropertyCatalog('view-1'))
+            await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+            expect(result.current).toMatchObject({ catalog: null, waiting: true, reading: 0,
+                                                   unavailable: false, error: null })
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(16_000) })
+            expect(result.current).toMatchObject({ waiting: false, reading: null, unavailable: false })
+            expect(result.current.catalog?.entities).toBe(100)
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it("never shows one view's catalog under another", async () => {

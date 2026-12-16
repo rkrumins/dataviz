@@ -9,6 +9,35 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — The Properties panel waits while FalkorDB catches up
+
+While FalkorDB caught up on a published graph, the view's property catalog answered 501. The
+Properties panel, the export dialog and the schema inspector then showed the view's properties as
+unavailable until the view, branch or draft changed, or the panel was refreshed, though FalkorDB
+had caught up minutes later.
+
+### Changed
+
+- **The property catalog waits while FalkorDB catches up, as counts do.** `POST /search/catalog`
+  answers `503 graph_catching_up` with `Retry-After: 15` instead of 501. The app asks again,
+  backing off to 15 s, for up to 3 minutes, and reads the catalog once the graph answers.
+  Meanwhile the Properties panel says it's waiting for the graph, and the export dialog and the
+  schema inspector show the read as under way. After 3 minutes the panel says it couldn't read
+  the properties, with Try again. A fork's main, and a data source without a catalog, still
+  answer 501.
+- **The same wait covers a graph being loaded back into FalkorDB** (`503 graph_loading`), **busy
+  or failing over** (429, 502, 503, 504), as searches and counts already did. The panel showed
+  these as an error once the request layer's two quick retries had failed.
+
+See [09](docs/versioning/09-scale-limits-and-roadmap.md) §2, "Searching while a graph is read from
+Postgres, and drafts of any size".
+
+### Upgrading
+
+- No migration, no setting.
+
+---
+
 ## [Unreleased] — The search box, and drafts of any size, while a graph is read from Postgres
 
 While FalkorDB can't serve a published graph, the canvas reads it from Postgres. Its search panel
@@ -63,8 +92,6 @@ Postgres, and drafts of any size".
   qualified names, as the published graph's does when read from Postgres (`POST /graph/search`,
   which the view-transfer entity picker and API clients use). Names that only contain the text
   aren't found in it, even while FalkorDB serves the published graph.
-- **The property catalog still answers 501 while FalkorDB catches up.** The panel shows properties
-  as unavailable until the view, branch or draft changes, or until it's refreshed.
 
 ---
 
