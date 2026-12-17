@@ -412,6 +412,8 @@ built in. The key it loaded matched a seed's, node for node and property for pro
 writes and reads took 3.9 s and 2.0 s of FalkorDB's time. The bulk load took 0.4 s to send, in three
 calls, and 0.1 s to index, but 2.6 s to encode in plain Python: it would save about 2.8 s, 11%, of a
 24.9 s seed, under the 25% set for it. A load can't resume part-way: one that fails starts again.
+It was built in later, for whole versions written into a key no reader reads, where merging
+1M + 1M took 285 s against the load's 93 s ("Loading a whole version in bulk", below).
 
 **Settings around it**, one round trip each on the same graph, back to back:
 
@@ -448,6 +450,94 @@ took 1.63 s and 170 MB of WAL.
 | Row resolutions in an insert-only table | 100,000 resolutions: 0.33 s instead of 1.0 s; 41.5 MB of WAL instead of 79 MB; reading them back through a join costs 0.1–0.19 s more | A new table, and its sweep | Modest: 3.2 s of the import at 100k, 31 s at 500k. Worth doing with the import's next change |
 | lz4 compression of large payloads | No payload reaches 2 KB: nodes average 451 B, relationships 246 B | — | Doesn't apply |
 | Payloads stored once, by content hash | `main` repeats none: the 500k graph's 5.5M node versions have 5.5M distinct hashes. Narrow rows took 3% off the insert | Reading a payload through the join took 25–30% longer; every version row migrates; payloads left by removed drafts need a sweep | Drop |
+
+### Loading a whole version in bulk
+
+A key no reader reads is now loaded rather than merged into: a first load, a copy holding only the
+empty first version, a reload after unloading, a move's reseed, and the second copy a "Switch when
+ready" rebuild builds ([04](04-projection-and-cache.md) §3, "Loading a whole version in bulk").
+That's where a production graph of 2.5M nodes and 2.5M relationships was still merging its first
+large version after 45 minutes, its readers on Postgres throughout.
+
+Measured on the 1M nodes + 1M relationships graph, 4 CPUs, from a key holding only the empty first
+version to that key serving the version, one pass each (`bulk_bench`). Every key matched Postgres's
+counts, 1,000,000 and 1,000,000; `test_bulk_load_live.py` checks a loaded key against a merged one,
+item by item. The columns overlap: a merge reads Postgres while it writes FalkorDB.
+
+| Load whole versions with | Pass | FalkorDB busy | In Postgres | Worker CPU | Worker peak | Event loop p99 | Statements, FalkorDB calls |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GRAPH.BULK, then Cypher (default) | 93.0 s | 0.5 s | 4.2 s | 74 s | 533 MB | 224 ms | 136, 30 |
+| Cypher only | 189.1 s | 37.7 s | 5.1 s | 90 s | 335 MB | 321 ms | 214, 423 |
+| Merge as before | 284.6 s | 69.2 s | 182.1 s | 155 s | 225 MB | 262 ms | 1,623, 877 |
+
+- **The load's time is Python on one core:** 74 s of the worker's CPU to build and encode 2M
+  items, about 37 µs each. Postgres streamed them in one snapshot in 4 s, and FalkorDB took 17
+  calls of about 32 MB in half a second. A slower network or a busier FalkorDB barely changes
+  that, unlike the merge's 1,623 statements and 877 FalkorDB calls, each paying a round trip.
+- **Memory:** the worker peaked at 533 MB, about 420 MB above its 112 MB at rest. It holds each
+  node's id in the key until the relationships are written (about 160 MB per million nodes), the
+  relationships written so far (about 87 MB per million), and one call as it's built. By
+  extrapolation that's about 800 MB at 2.5M + 2.5M and 1.4 GB at 5M + 5M. So a worker process
+  loads one graph at a time; another load due in it waits about 15 s and asks again, counting no
+  failure.
+- **The event loop:** the first run built each page of 20,000 rows without handing the loop back,
+  and other passes in the worker waited up to a second at a time (p99 990 ms, a 98.8 s pass). The
+  load now hands it back every 1,000 rows: p99 224 ms, below the merge's, and the pass took 93.0 s.
+- **Cypher only** writes the same key with `CREATE` statements of 5,000 rows, relationships merged
+  between ends found by their urn indexes. It took two thirds of the merge's time.
+- **Not measured here:** a graph past 1M + 1M (it doesn't fit this machine's disk), and a FalkorDB
+  cluster. A `MOVED` or `CLUSTERDOWN` reply fails that load, which is retried, then merged.
+
+### Reloading large updates beside the key that serves
+
+A key that serves readers used to merge every new version in, however large it was. Now a
+catch-up whose waiting versions change at least 30% of the serving key's nodes and relationships,
+and at least 100,000 of them, is loaded in bulk into a new key beside it and switched to; so is
+"Rebuild fast read layer" of a key that serves readers, in any read mode but "Keep serving, switch
+when ready" ([04](04-projection-and-cache.md) §3, "Reloading in bulk beside the serving key"). The
+thresholds are settings, "Reload in bulk when an update changes" (`updates.bulkAbovePct`) and
+"…and at least" (`updates.bulkAboveItems`), for the platform, a workspace or one graph.
+
+Measured on the 1M nodes + 1M relationships graph, 4 CPUs, reading "Keep serving, update in
+place", one pass each (`reload_bench`). The catch-up rewrote every node and relationship of the
+head; the rebuild was "Rebuild fast read layer". Every key matched Postgres's counts, 1,000,000
+and 1,000,000. The columns overlap, as above. The in-place rows come from a first run; the fixes
+below, made after it, touch only reloads. Before them, the reload took 89.8 s and the rebuild
+109.7 s, with FalkorDB busy 4.9 s and 7.7 s.
+
+| Update | Pass | FalkorDB busy | In Postgres | Worker CPU | Worker peak | Event loop p99 | Statements, FalkorDB calls | FalkorDB peak |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Catch-up, merged in place (as before) | 225.9 s | 45.8 s | 145.4 s | 143 s | 300 MB | 292 ms | 1,620, 798 | 1,465 MB |
+| Catch-up, reloaded beside | **78.9 s** | 0.9 s | 7.0 s | 59 s | 558 MB | 221 ms | 295, 96 | 2,974 MB |
+| Rebuild, made in place (as before) | 337.6 s | 27.8 s | 147.1 s | 196 s | 376 MB | 402 ms | 1,026, 874 | 1,495 MB |
+| Rebuild, reloaded beside | **100.6 s** | 1.7 s | 3.8 s | 65 s | 559 MB | 293 ms | 298, 105 | 3,014 MB |
+
+- **Readers:** eight, in two processes, read random nodes and their relationships by main's route
+  through each rebuild. All of them read version 2 from FalkorDB, with no errors: 298,231 reads
+  during the reload, p99 7.6 ms, against 6.7 ms during the merge in place and 4.7 ms before.
+  The slowest read took 355 ms during the reload, against 52 ms in place. Each GRAPH.BULK call
+  holds FalkorDB's main thread while it lands (node calls 55–128 ms, relationship calls of 32 MB
+  233–365 ms), so a read arriving then waits, and so do reads of other graphs on the node. After
+  the switch, reads of the new key: p99 8.9 ms, the slowest 21 ms.
+- **Where a reload's time goes:** Python on one core, as for any bulk load: 59–65 s of the
+  worker's CPU. Postgres took 4–7 s and FalkorDB 1–2 s.
+- **Memory:** FalkorDB holds both keys until the switch, and the previous key for "Keep the
+  previous copy for" (15 minutes by default) after it: about 3.0 GB at 1M + 1M, against 1.5 GB
+  merging in place. Where the residency's capacity check finds no room for a second key, the
+  update is merged in place as before ("Switch when ready" graphs follow "With no room"). The
+  worker holds the load's memory, as for any bulk load.
+- **What the bench found, fixed before it was measured again:**
+  - The summaries a reload carries over were cleared from its new key with a search that reads
+    every node when the key holds none (no `AGGREGATED` relationship type listed): 3–6 s at 1M,
+    about 15–30 s at 5M. The key's relationship types are now checked first.
+  - FalkorDB's first traversal of a key just loaded in bulk took about 0.1 s, and readers
+    switched to it together each waited for it (0.3 s with eight). The worker now reads the key
+    once before the switch.
+  - A rebuild of a key that was gone (lost, and rebuilt before liveness saw it) kept its readers
+    routed to the missing key until the switch. The reload's first step now checks the key as
+    liveness does, so they go to Postgres at once.
+- **Not measured here:** a graph past 1M + 1M, summaries carried over (this bench graph has
+  none), and a FalkorDB cluster.
 
 ### Measuring at your size
 

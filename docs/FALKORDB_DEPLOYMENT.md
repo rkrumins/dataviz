@@ -434,11 +434,18 @@ none of them carries topology logic of its own. Verified against a live
 
 **Cross-slot hazards: none.** An exhaustive audit of every command we issue on
 the graph connection found **zero** pipelines, `MULTI`/`EXEC`, Lua/`EVAL`,
-multi-key commands, `GRAPH.COPY`, `GRAPH.BULK` or graph renames. Every graph
+multi-key commands, `GRAPH.COPY` or graph renames. Every graph
 command is either keyed to a single graph (so it routes by slot) or a keyless
 admin command that fans out explicitly. `_bulk_write_batch` is a
 LOADING-aware retry wrapper around ordinary single-key `GRAPH.QUERY`, not a
-bulk loader.
+bulk loader. The projection worker's whole-version loads (`updates.loadMethod`,
+[04](versioning/04-projection-and-cache.md) §3) send `GRAPH.BULK`, FalkorDB's
+bulk loader, into one new key at a time. It is a single-key command whose first
+argument is the key, as for `GRAPH.QUERY`, so it routes by slot too, but it
+hasn't been run in the cluster matrix above. A `MOVED` or `CLUSTERDOWN` reply
+fails that load: its key is dropped and the load retried, and after two failed
+loads in a row the graph merges as before. "Cypher only" keeps `GRAPH.BULK` off
+a cluster altogether.
 
 **Sentinel failover behaviour (measured).** With writes in flight, `SHUTDOWN
 NOSAVE` on the master produced: `ConnectionError` → reconnect+retry 1/3, then

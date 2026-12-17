@@ -95,6 +95,22 @@ def read_mode_in_place(monkeypatch):
     effective.reset()
 
 
+@pytest.fixture
+def rebuilds_in_place(monkeypatch):
+    """Whole versions merged as before (``updates.loadMethod`` "merge"): for a test of a rebuild
+    made in place, a full replay into the key that serves. Where versions load in bulk, the
+    default, the worker loads a rebuild of a key that serves readers beside it instead
+    (``test_bulk_reload_live.py``). The settings in force are worked out again on both sides, so
+    no other test sees it."""
+    from backend.app.services.settings import effective
+    from backend.app.services.versioning import config as gv_config
+
+    monkeypatch.setattr(gv_config, "PROJECTION_LOAD_METHOD", "merge")
+    effective.reset()
+    yield
+    effective.reset()
+
+
 @pytest.fixture(autouse=True)
 def _keep_revocation_service():
     """Some harnesses stub ``get_revocation_service`` in place (no Redis here) and never put it

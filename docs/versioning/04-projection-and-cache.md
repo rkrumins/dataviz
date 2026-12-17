@@ -362,6 +362,53 @@ window's pass and a surplus holds the graph back until a rebuild, as before.
 > relationship. `test_projection_hub_lookups.py` holds every statement to this shape.
 > `test_hub_lookups_live.py` measures each against a hub in CI's live FalkorDB job.
 
+### Loading a whole version in bulk (`bulk_load.py`)
+
+A key no reader reads is not merged into: the projection worker writes `main`'s whole head into a
+new, empty key instead. A merge looks every row up before it writes, pauses for readers and splits
+under pressure; an empty key has nothing to look up. At 1M nodes + 1M relationships the load took
+93 s where merging the same version took 285 s ([09](09-scale-limits-and-roadmap.md) §2,
+"Loading a whole version in bulk").
+
+- **When (`_may_load`).** A pass from seq 0 or 1 to a later version, on a key the platform owns that
+  serves nothing past the empty first version: a first load, a key holding only genesis, a reload
+  after unloading ([17](17-forks-and-residency.md) §12) and a move's reseed. Not when an item is
+  quarantined, nor after two failed passes in a row (`failed_attempts`): those merge, as before. A
+  build beside the serving key (§5) loads its new key the same way, in its first phase.
+- **How (`updates.loadMethod`, platform, read again before each load):**
+  - **GRAPH.BULK, then Cypher** (default): FalkorDB's binary bulk loader, in calls of about 32 MB.
+    Where FalkorDB refuses the command, the partial key is dropped and the same key is written
+    with Cypher `CREATE`, 5,000 rows a statement.
+  - **GRAPH.BULK only:** a refusal ends the load; that pass merges the version, and the key's
+    metadata records the refusal so the merge isn't restarted by the next pass.
+  - **Cypher only.**
+  - **Merge as before:** the off switch.
+- **One snapshot.** One `REPEATABLE READ, READ ONLY` transaction reads `main`'s head seq and streams
+  its live heads, nodes then relationships, a page at a time. Commits made during the load land
+  afterwards, as a normal catch-up from that seq.
+- **Items** are built by the seed's own builders and rules (`_node_item` / `_edge_item`, the
+  fingerprints, the label and type spelling, the native-property budget), so the key holds what a
+  seed writes. Empty and tombstoned heads are skipped. The lineage summaries (`AGGREGATED`) are not
+  written: the aggregation job derives them afterwards, as after every full seed. Two entities that
+  would share one node (the same label and urn) refuse the load before anything is kept: a merge
+  folds them into one node, and a load would make two. That pass merges.
+- **The key.** The pass drops the key first, and `GRAPH.BULK … BEGIN` refuses one that exists. Each
+  label's urn index is made after a `GRAPH.BULK` load, and before the label's first node under Cypher
+  so that its relationships find their ends through it; either way the pass waits until FalkorDB
+  reports every one operational. The counts FalkorDB holds are checked against what was sent. Then
+  the pass records the version like any other. Any failure drops the key, and reads stay where they
+  were (on Postgres, for a key that served nothing).
+- **Only the projection worker loads** (`FalkorProjector(bulk_loads=True)`: the worker's
+  `__main__`, and the worker lanes an API process runs in-process when configured to). A web
+  process's own pass (`project_now`, a rebuild requested in the API) leaves a load to the worker
+  and nudges it.
+- **One load at a time per worker process.** Building and encoding items is Python on one core,
+  and a load holds about 420 MB of the worker's memory at 1M + 1M. A second load due in the same
+  process returns `skipped: load_waiting`, sets `next_retry_at` about 15 s out and counts no
+  failure (`graphver_projection_loads_total{outcome="waiting"}`). A build beside waits the same way,
+  with `waiting` on the build. A load hands the event loop back every 1,000 rows, so other graphs'
+  passes in the process keep running meanwhile.
+
 ---
 
 ## 4. `project_graph` — the apply pipeline
@@ -645,7 +692,10 @@ stateDiagram-v2
   (`residency.admit_build_seed`, `gather`). Then the serving key's lineage summaries are carried
   over: its `:AGGREGATED` cells a page of source nodes at a time, each merged onto its ends by label
   and urn with the properties it has (a cell's `aggKey` is its ends' urns, never internal ids), and
-  their markers (`_AggMeta`, `_GVRollupMeta`) as they are — so the build holds what a copy would, and
+  their markers (`_AggMeta`, `_GVRollupMeta`) as they are, into a key cleared of any it held first
+  (`_clear_summaries`). A key that never held one (loaded or seeded afresh: no `AGGREGATED` type
+  listed) isn't searched for them: looking for a cell that isn't there reads every node of the key,
+  about 4 s a million, near the 30 s read limit at 5M. So the build holds what a copy would, and
   catches up the same way. A summaries job that meets the copy starts it again (three times; then
   the summaries are handed to the job once switched). The key's marker node records the finished
   seed (`seedOf`): a key lost before its summaries are carried over is seeded again.
@@ -661,7 +711,10 @@ stateDiagram-v2
   transaction (`switch_to_candidate`) makes the build's key the pin, serving its version; the old
   key joins `retired_keys` and is dropped after [Keep the previous copy
   for](/guide/versioned-graph-settings#updates-retiregracesecs), so reads under way finish on it. The publish tail
-  follows: every reader's caches of the old key are dropped.
+  follows: every reader's caches of the old key are dropped. Before the switch, the key is read
+  once through its relationships (`_SETTLE`): FalkorDB's first such read of a key just loaded in
+  bulk takes about 0.1 s at 1M + 1M, and readers switched to it together would each wait for it
+  (0.3 s with eight, measured).
   What main gained past the switch is written in place by the next pass.
 - **Nothing writes the serving key during a build**, which is why readers see exactly its version.
   Eviction leaves the graph alone, `project_now` leaves it to the worker, and the watermark carries
@@ -743,6 +796,57 @@ one switch. Otherwise the rebuild or the move is made in place, as without build
   a slot never crowd out graphs that lag. A graph out of FalkorDB with a build is taken too: its
   pass drops the build and gives its room back. Data health follows a rebuild built beside to its switch, and
   the inventory shows what each build is for ("Rebuilding beside", "Moving to `<key>`").
+
+#### Reloading in bulk beside the serving key (mode `bulk`)
+
+A key that serves readers is not merged into when a change is large: the projection worker loads
+`main`'s head in bulk (§3, "Loading a whole version in bulk") into a second key beside it, checks it
+and switches readers to it, as any build does. A merge costs about three times what a load does per
+item ([09](09-scale-limits-and-roadmap.md) §2), so once about a third of a graph changes, loading the
+whole graph is sooner.
+
+- **When (`_queue_build`).** A pass on a key the platform owns, idle, past genesis, with no window
+  part-written and nothing quarantined to retry, while loads are in bulk ([Load whole versions
+  with](/guide/versioned-graph-settings#updates-loadmethod) not Merge as before), whose window
+  `(projected, head]` holds at least [and at least](/guide/versioned-graph-settings#updates-bulkaboveitems)
+  version rows and at least [Reload in bulk when an update
+  changes](/guide/versioned-graph-settings#updates-bulkabovepct) of the serving key's nodes and
+  relationships (`candidates.bulk_need`, rounded up). Both are the graph's own, else its workspace's,
+  else the platform's. The window is counted no further than that, and the key's size (two counts in
+  FalkorDB) is read only once the window reaches the minimum. Whatever the read mode: New-version
+  builds needn't be on. A graph that must keep its key (`_keeps_its_key`) merges, as for any build.
+- **What readers get meanwhile.** Nothing writes the serving key. Readers of a graph that reads
+  Update in place or Keep serving, switch when ready keep its version, whole; Always the latest
+  readers read Postgres while it is behind, as they would during a merge.
+- **The build** (`candidates.new_state(…, bulk=True)`) is placed and admitted as a seed is
+  (`residency.admit_build_seed`), at the head (`seedSeq`), loaded in its first phase, its summaries
+  carried over leniently, as a rebuild's are, and owed to the batch job (`rollupsStale`). It catches
+  up and switches as any build does. Only the worker loads: a web process leaves a reload's first
+  steps to it and nudges it (`skipped: build_left_to_worker`), and `project_now` doesn't take a
+  window as large as the minimum (`fits_inline`).
+- **The key that serves is checked first.** Before a reload's load begins, the worker checks the
+  serving key as liveness does (`check_liveness(graph_id=…)`, §5): a key that is gone — lost, and
+  rebuilt before liveness saw it — holds nothing to serve, so its readers go to Postgres at once,
+  not when the reload switches (`skipped: liveness_reset`; the reload goes on in the next pass), and
+  a row that last published before `served_commit_seq` existed is given the version its key's
+  marker names.
+- **No room for a second key:** the window is merged into the serving key at once, as before. A
+  graph that reads Keep serving, switch when ready follows [With no
+  room](/guide/versioned-graph-settings#builds-noroom), as for its other builds.
+- **Dropped, and the window merged in place:** Merge as before chosen before it is loaded; its load
+  refused (GRAPH.BULK only); or its loads failed twice (`_LOAD_TRIES`), each attempt after a
+  backoff. The window is marked in flight (`window_rows`), and the next pass merges it into the
+  serving key, which served its version throughout.
+- **Rebuilds** — an operator's, or one the projector starts on its own — of a graph that reads
+  Update in place or Always the latest, and that `_beside_ok` lets be built beside its key, are
+  reloaded in bulk the same way while loads are in bulk (`candidates.bulk_rebuild_wanted`, from
+  `request_projection_rebuild` and `record_rebuild`): their readers keep the version they have,
+  where in place they would read a key being rewritten. With no room, or Merge as before chosen
+  before it begins, the rebuild is made in place, as before. A graph that reads Keep serving,
+  switch when ready follows New-version builds for its rebuilds, as before (Rebuilds and moves
+  too). A move is never reloaded: it seeds the version its key serves.
+- **Seen as** "Reloading in bulk" in the inventory, with what its readers get by read mode. It is
+  counted in `graphver_builds_total` with other builds, and logged as "reloaded in bulk beside".
 
 ---
 

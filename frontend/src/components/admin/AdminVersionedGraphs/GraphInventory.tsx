@@ -107,16 +107,26 @@ const BUILD_CHIP: Record<BuildState['step'], string> = {
 function buildChip(b: BuildState): string {
     if (b.reason === 'move') return `Moving to ${b.target?.key ?? 'a new copy'}`
     if (b.reason === 'rebuild') return 'Rebuilding beside'
+    if (b.mode === 'bulk') return 'Reloading in bulk'
     return BUILD_CHIP[b.step] ?? b.step
 }
 
-/** What a build does, what readers see meanwhile, and why it waits or failed. */
-function buildTitle(b: BuildState): string {
+/** What a build does, what readers see meanwhile (by the read mode in force, `reads`), and why it
+ *  waits or failed. A large change is reloaded in bulk in any read mode, and a rebuild in any but
+ *  Keep serving, switch when ready: readers who always get the latest version read the database
+ *  while the copy that serves is behind it. */
+function buildTitle(b: BuildState, reads?: string | null): string {
+    const bulk = b.mode === 'bulk'
     return [
         b.reason === 'rebuild' ? 'The graph is rebuilt from the database in a new copy.' : '',
         b.reason === 'move' ? `The graph is written from the database into ${b.target?.key ?? 'its new copy'}.` : '',
-        'Readers keep exactly the version served now until the new one is built and checked, then switch at once.',
-        b.step === 'seeding' && b.reason !== 'rebuild' && b.reason !== 'move'
+        bulk && b.reason === 'window'
+            ? 'A large change is loaded in bulk from the database into a new copy, faster than merging it into the copy that serves.' : '',
+        bulk && b.reason === 'rebuild' ? 'It is loaded in bulk.' : '',
+        bulk && reads === 'latest'
+            ? 'Readers get the latest version: from the database while the copy that serves is behind it, then from the new copy once it is checked and switched to.'
+            : 'Readers keep exactly the version served now until the new one is built and checked, then switch at once.',
+        b.step === 'seeding' && !bulk && b.reason !== 'rebuild' && b.reason !== 'move'
             ? 'Its copy is written from the database, as no copy fits or one is not wanted.' : '',
         b.step === 'seeding' && b.progress?.total ? `${Math.floor(((b.progress.done ?? 0) / b.progress.total) * 100)}% written.` : '',
         b.waiting ? `Waiting: ${b.waiting}.` : '',
@@ -384,7 +394,7 @@ export function GraphInventory({ filter, onFilter, onOpenSettings, providers }: 
                     )}
                     {memory && <ResidencyChip state={memory} since={row.rehydratingSince} />}
                     {row.build && (
-                        <MetricInfo definition={{ title: buildChip(row.build), what: buildTitle(row.build) }}>
+                        <MetricInfo definition={{ title: buildChip(row.build), what: buildTitle(row.build, row.readModeEffective) }}>
                             <Badge tone={row.build.error ? 'warning' : 'info'} size="sm">{buildChip(row.build)}</Badge>
                         </MetricInfo>
                     )}

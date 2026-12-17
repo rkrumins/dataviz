@@ -312,6 +312,18 @@ NOTES: dict[str, tuple[str, str | None]] = {
         "Rows each page of a full seed's deep verify, and of an on-demand reconcile's, reads from FalkorDB, from 1,000 to 100,000. Each page sorts the whole key again, so larger pages finish the verify sooner and hold more rows in memory.",
         None,
     ),
+    "GRAPHVER_PROJECTION_LOAD_METHOD": (
+        "How the projection worker writes a graph's whole published version into a fresh FalkorDB key, where the key serves no reader (a first load, a reload, a key holding only genesis) or a beside build seeds from Postgres: `bulk_then_cypher` (GRAPH.BULK, then Cypher CREATE if FalkorDB refuses it), `bulk` (GRAPH.BULK; a refusal merges the version), `cypher` (Cypher CREATE only) or `merge` (the seed and catch-up paths, item by item). A system administrator overrides it live: Admin → Versioned graphs → Settings → Updates & loading (`updates.loadMethod`).",
+        None,
+    ),
+    "GRAPHVER_PROJECTION_BULK_ABOVE_PCT": (
+        "The share of a graph's nodes and relationships, in percent (1 to 100), that one update must change for the projection worker to reload the graph in bulk into a new FalkorDB key beside the one that serves, then switch to it, rather than merge the change into the serving key. It also needs at least `GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS` changed items, and loads in bulk (`GRAPHVER_PROJECTION_LOAD_METHOD` not `merge`). A system administrator overrides it live: Admin → Versioned graphs → Settings → Updates & loading (`updates.bulkAbovePct`).",
+        None,
+    ),
+    "GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS": (
+        "The fewest changed nodes and relationships (1,000 to 100,000,000) one update must hold for the projection worker to reload a graph in bulk beside the key that serves, as well as `GRAPHVER_PROJECTION_BULK_ABOVE_PCT` of the graph; a smaller update is merged in. A system administrator overrides it live: Admin → Versioned graphs → Settings → Updates & loading (`updates.bulkAboveItems`).",
+        None,
+    ),
     "GRAPHVER_READ_STATEMENT_TIMEOUT_MS": (
         "The most one read of a versioned graph from Postgres may take (while FalkorDB holds no version of it); past it the read answers 503 and is retried. A system administrator overrides it live: Admin → Versioned graphs → Settings → Database reads (`database.readTimeoutMs`).",
         None,
@@ -795,6 +807,11 @@ PROMOTED: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "GRAPHVER_PROJECTION_LOOKAHEAD": ("updates.readAhead", "Updates & loading", ("platform",)),
     "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE": ("updates.checkPageSize", "Updates & loading",
                                              ("platform",)),
+    "GRAPHVER_PROJECTION_LOAD_METHOD": ("updates.loadMethod", "Updates & loading", ("platform",)),
+    "GRAPHVER_PROJECTION_BULK_ABOVE_PCT": ("updates.bulkAbovePct", "Updates & loading",
+                                           ("platform", "workspace", "graph")),
+    "GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS": ("updates.bulkAboveItems", "Updates & loading",
+                                             ("platform", "workspace", "graph")),
 }
 
 

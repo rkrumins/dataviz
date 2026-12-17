@@ -159,7 +159,9 @@ async def _amain() -> None:
     projector = FalkorProjector(graph_factory, target_resolver=repair_projection_target,
                                 edge_types_resolver=resolve_aggregation_edge_types,
                                 on_rollups_stale=make_rollup_rebuild_hook(_get_agg_service),
-                                on_projected=after_projection)
+                                on_projected=after_projection,
+                                # Loads a key that serves no reader in bulk (updates.loadMethod).
+                                bulk_loads=True)
     worker = build_worker(
         projector, graph_factory, lanes=lanes, import_export=_import_export_service,
         consumer=os.getenv("HOSTNAME"),

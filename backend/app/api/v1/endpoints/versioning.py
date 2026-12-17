@@ -324,6 +324,10 @@ async def rebuild_now(graph_id: str) -> None:
         if proj is None:
             await nudge_projection(graph_id)             # worker deployments pick it up
             return
+        if await proj.loads_in_bulk(graph_id):
+            # A key no reader reads is loaded in bulk, by the worker, rather than merged whole here.
+            await nudge_projection(graph_id)
+            return
         result = await asyncio.wait_for(
             proj.project_graph(graph_id), vconfig.REBUILD_SYNC_TIMEOUT_SECS)
         if result.get("skipped") in ("in-flight", "superseded"):
@@ -1118,8 +1122,9 @@ class WatermarkModel(_ApiModel):
     read_mode_why: List[Dict[str, Any]] = Field(default_factory=list, alias="readModeWhy")
     # The version rows of a window written a page at a time, in flight: null when none is.
     window_rows: Optional[int] = Field(default=None, alias="windowRows")
-    # A new version built beside the serving key (read mode beside), while one is: null when none
-    # is. The serving key keeps serving ``served`` whole meanwhile.
+    # A new version built beside the serving key (read mode beside, or a reload in bulk in any read
+    # mode), while one is: null when none is. The serving key keeps serving ``served`` whole
+    # meanwhile.
     candidate: Optional["BuildModel"] = None
     # How far the update in flight is and the time it has left (GET …/watermark), null while none
     # is (``update_progress``). A fork's is its root's.
@@ -1127,16 +1132,20 @@ class WatermarkModel(_ApiModel):
 
 
 class BuildModel(_ApiModel):
-    """A new version of a graph built beside the key that serves it (read mode beside)."""
+    """A new version of a graph built beside the key that serves it (read mode beside, or a reload
+    in bulk in any read mode)."""
     id: Optional[str] = None
     # queued (waiting for room), copying, seeding (written from Postgres instead of copied),
     # catching_up or switching.
     step: Optional[str] = None
-    # Why it was asked for: window, a publish larger than New-version builds' buildAboveRows;
-    # rebuild, a rebuild of the key; move, a move to another key or provider (target).
+    # Why it was asked for: window, a publish larger than New-version builds' buildAboveRows, or
+    # one reloaded in bulk (updates.bulkAbovePct and bulkAboveItems); rebuild, a rebuild of the
+    # key; move, a move to another key or provider (target).
     reason: Optional[str] = None
     # copy: the serving key copied, then the commits since written into the copy. reseed: its key
     # written from Postgres on the node with most room, the serving key's summaries carried over.
+    # bulk: main's head loaded in bulk from Postgres into its key, in any read mode, the serving
+    # key's summaries carried over and rebuilt afterwards.
     mode: Optional[str] = None
     # A move's: the key and provider it goes to ({providerId, key}); null for any other build.
     target: Optional[Dict[str, Optional[str]]] = None
@@ -3245,7 +3254,10 @@ async def rebuild_projection(
     A graph that reads ``beside`` may have its rebuild built beside its key (``beside``: true): a
     new key seeded from Postgres while its readers keep the version they have, then switched to.
     The serving key, its cursor included, is left as it is, and the projection worker builds it
-    (nudged), within its own limit on builds at once."""
+    (nudged), within its own limit on builds at once. Where whole versions load in bulk
+    (``updates.loadMethod`` not merge), a key that serves readers is rebuilt beside, loaded in bulk
+    (build mode ``bulk``), unless its graph reads ``beside``, whose rebuilds follow New-version
+    builds as above; with no room for a second key it is rebuilt in place."""
     await _repair_projection_target(graph_id)            # self-heal: pin an unpinned graph when possible
     try:
         wm = await svc.projection_watermark(graph_id)

@@ -20,6 +20,8 @@ tests/integration/test_behind_a_pooler.py
 tests/integration/test_blank_graph_provisioning.py
 tests/integration/test_bootstrap_falkor_live.py
 tests/integration/test_bootstrap_job.py
+tests/integration/test_bulk_load_live.py
+tests/integration/test_bulk_reload_live.py
 tests/integration/test_change_list_build_limit.py
 tests/integration/test_change_list_large_draft.py
 tests/integration/test_change_sets.py

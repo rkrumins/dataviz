@@ -261,6 +261,30 @@ describe('GraphInventory', () => {
         expect(await screen.findByText('Rebuilding in a new copy: readers keep the current version until it is checked and switched to')).toBeInTheDocument()
     })
 
+    it('says a large change is reloaded in bulk beside the copy, and what readers get meanwhile', async () => {
+        const inPlace = row({ graphId: 'graph_b', dataSourceId: 'ds9', dataSourceLabel: 'Orders', owned: true,
+            readModeEffective: 'in_place', build: { step: 'seeding', reason: 'window', mode: 'bulk' } })
+        const latest = row({ graphId: 'graph_l', dataSourceId: 'ds10', dataSourceLabel: 'Parts', owned: true,
+            readModeEffective: 'latest', build: { step: 'catching_up', reason: 'window', mode: 'bulk' } })
+        serve({ graphs: [inPlace, latest], nextCursor: null })
+        renderWithApi(<Inventory />)
+
+        await screen.findByText('Orders')
+        const chips = screen.getAllByRole('button', { name: 'Reloading in bulk' })
+        expect(chips).toHaveLength(2)
+        await userEvent.click(chips[0])
+        let words = screen.getByRole('dialog', { name: 'Reloading in bulk' }).textContent ?? ''
+        await userEvent.keyboard('{Escape}')
+        expect(words).toMatch(/A large change is loaded in bulk from the database into a new copy/)
+        expect(words).toMatch(/Readers keep exactly the version served now until the new one is built and checked/)
+        expect(words).not.toMatch(/as no copy fits/)
+        await userEvent.click(screen.getAllByRole('button', { name: 'Reloading in bulk' })[1])
+        words = screen.getByRole('dialog', { name: 'Reloading in bulk' }).textContent ?? ''
+        await userEvent.keyboard('{Escape}')
+        expect(words).toMatch(/Readers get the latest version: from the database while the copy that serves is behind it/)
+        expect(words).not.toMatch(/Readers keep exactly/)
+    })
+
     it('says so when a check finds the copy in sync, and shows a refusal as given', async () => {
         serve({ graphs: [MAIN], nextCursor: null })
         reconcileProjection.mockResolvedValue({ inSync: true, skippedReason: null, missingNodes: [], extraNodes: [], missingEdges: [], extraEdges: [], mismatched: [] })

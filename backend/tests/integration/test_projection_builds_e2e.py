@@ -53,13 +53,15 @@ class CopyGraph(LiveGraph):
     until it is written or copied into. It holds lineage summaries apart from the raw graph
     (``summaries``: (source label, source urn, target label, target urn) -> the cell's properties;
     ``markers``: label -> properties), and answers the statements a seeded build carries them over
-    with (``projection._copy_summaries``)."""
+    with (``projection._copy_summaries``). Like FalkorDB, it lists ``AGGREGATED`` among its
+    relationship types once it has held a summary, until it is dropped (``summary_type``)."""
 
     def __init__(self, store: "BuildFalkor"):
         super().__init__()
         self._store = store
         self.copies = 0
         self.summaries: dict = {}
+        self.summary_type = False
         self.markers: dict = {}
         self.seed_of = None
 
@@ -68,11 +70,16 @@ class CopyGraph(LiveGraph):
             return _Result([[la, sa, lb, sb, dict(props)]
                             for (la, sa, lb, sb), props in self.summaries.items()
                             if params["lo"] <= self._ids.get(sa, -1) < params["hi"]])
+        if cypher == "CALL db.relationshipTypes()":
+            types = {e.get("type") for e in self.edges.values()}
+            if self.summaries or self.summary_type:
+                types.add("AGGREGATED")
+            return _Result([[t] for t in sorted(types)])
         if cypher == projection._SUMMARIES_CLEAR:
-            self.summaries.clear()
-            return _Result([])
-        if cypher == projection._SUMMARIES_ANY:
-            return _Result([[1]] if self.summaries else [])
+            taken = list(self.summaries)[:params["k"]]
+            for key in taken:
+                del self.summaries[key]
+            return _Result([[len(taken)]])
         if cypher == projection._SEED_DONE_WRITE:
             self.seed_of = params["build"]
             return _Result([])
@@ -100,6 +107,7 @@ class CopyGraph(LiveGraph):
                        for e, lb in zip(ends, (m.group(1), m.group(2)))):
                     key = (m.group(1), row["s"], m.group(2), row["t"])
                     self.summaries[key] = {**self.summaries.get(key, {}), **row["p"]}
+                    self.summary_type = True
                     landed += 1
             return _Result([[landed]])
         return None
@@ -121,6 +129,7 @@ class CopyGraph(LiveGraph):
     def drop(self):
         super().drop()
         self.summaries, self.markers, self.seed_of = {}, {}, None
+        self.summary_type = False
 
     async def copy(self, clone: str):
         if not self.exists:
@@ -292,6 +301,48 @@ async def _run_a_large_publish_is_built_beside_and_switched_to() -> None:
 
 def test_a_large_publish_is_built_beside_and_switched_to(builds_on):
     asyncio.run(_run_a_large_publish_is_built_beside_and_switched_to())
+
+
+async def _run_a_builds_key_is_read_through_its_relationships_before_readers_switch(
+        monkeypatch) -> None:
+    svc, fake = GraphVersioningService(), BuildFalkor()
+    gid, proj, _serving = await _seed(svc, fake)
+    await _beside(svc, gid)
+    await _edit_publish(svc, gid, "a", _create("D", "E"), "a large change")
+    await proj.project_graph(gid)                       # asked for, then copied
+    await proj.project_graph(gid)                       # caught up
+    name = (await _ps(gid)).candidate_graph_name
+    build, sent, at_switch = fake.graphs[name], [], {}
+    real_ro, real_query = build.ro_query, build.query
+
+    async def ro_query(cypher, params=None, timeout=None):
+        sent.append(cypher)
+        return await real_ro(cypher, params, timeout)
+
+    async def query(cypher, params=None):
+        sent.append(cypher)
+        return await real_query(cypher, params)
+
+    monkeypatch.setattr(build, "ro_query", ro_query)
+    monkeypatch.setattr(build, "query", query)
+    real_switch = GraphVersioningService.switch_to_candidate
+
+    async def switch(self, *a, **kw):
+        at_switch.setdefault("sent", list(sent))
+        return await real_switch(self, *a, **kw)
+
+    monkeypatch.setattr(GraphVersioningService, "switch_to_candidate", switch)
+    await proj.project_graph(gid)                       # checked, then switched to
+    assert (await _ps(gid)).falkor_graph_name == name
+    # The first read through a key's relationships after its load is the slow one (0.1 s at
+    # 1M + 1M, 0.3 s each for readers arriving together): the build makes it, not its readers.
+    assert any(re.search(r"\(n\)-\[r\]->\(m\)", c) for c in at_switch["sent"]), at_switch
+
+
+def test_a_builds_key_is_read_through_its_relationships_before_readers_switch(builds_on,
+                                                                               monkeypatch):
+    asyncio.run(_run_a_builds_key_is_read_through_its_relationships_before_readers_switch(
+        monkeypatch))
 
 
 async def _run_a_workspaces_switch_when_ready_builds_its_graphs_large_publishes(world,
@@ -1175,16 +1226,26 @@ async def _run_a_rebuild_is_made_in_place_whenever_beside_does_not_apply(state,
                                                                        monkeypatch) -> None:
     """The guard on the rest: a rebuild is made in place, exactly as before builds — the row as an
     operator's rebuild in place leaves it, no build asked for — when the graph does not read
-    ``beside``, New-version builds is off or can't be read, ``buildForRebuilds`` is off, the key is
-    the customer's, the graph serves nothing yet (watermark 1), or a pass already has the row; one
-    refused as running changes nothing, and one out of FalkorDB asks for its load. And a rebuild
-    the projector starts on its own is made as its escalation always made it."""
+    ``beside`` and whole versions aren't loaded in bulk (Merge as before), New-version builds is off
+    or can't be read, ``buildForRebuilds`` is off, the key is the customer's, the graph serves
+    nothing yet (watermark 1), or a pass already has the row; one refused as running changes
+    nothing, and one out of FalkorDB asks for its load. And a rebuild the projector starts on its
+    own is made as its escalation always made it. With loads in bulk, a graph that reads anything
+    but ``beside`` — New-version builds off or unread included, where a graph set to ``beside``
+    reads another mode — is reloaded in bulk beside its key instead, and every other case is as
+    above: a graph that reads ``beside`` follows New-version builds."""
     from backend.app.services.versioning import residency as gv_residency
 
     loads = []
 
     async def load(graph_id):
         loads.append(graph_id)
+
+    async def merge():
+        return "merge"
+
+    async def in_bulk():
+        return "bulk_then_cypher"
 
     monkeypatch.setattr(gv_residency, "request_load", load)
     svc, fake = GraphVersioningService(), BuildFalkor()
@@ -1196,7 +1257,8 @@ async def _run_a_rebuild_is_made_in_place_whenever_beside_does_not_apply(state,
              ("pass in flight, caught up", {}, {"status": "projecting"}),
              ("rebuilding behind", {}, {"status": "rebuilding", "target_commit_seq": 9}),
              ("evicted", {}, {"status": "evicted"})]
-    for case, policy, row in cases:
+    for method, (case, policy, row) in [(m, c) for m in (merge, in_bulk) for c in cases]:
+        monkeypatch.setattr(projection, "load_method", method)
         state.update({"policy": _policy(), "switch": True, **policy})
         gid, _proj, _serving = await _seed(svc, fake)
         await svc.set_read_mode(gid, {"latest mode": "latest",
@@ -1206,7 +1268,14 @@ async def _run_a_rebuild_is_made_in_place_whenever_beside_does_not_apply(state,
         before = await _ps(gid)
         started = await svc.request_projection_rebuild(gid)
         after = await _ps(gid)
-        assert after.candidate_state is None, case
+        if method is in_bulk and case in ("latest mode", "in place mode", "switch off",
+                                          "switch unread"):
+            # Reloaded in bulk beside the key, which serves its version meanwhile.
+            assert started and (after.candidate_state["reason"], after.candidate_state["mode"]) == (
+                "rebuild", "bulk"), case
+            assert (after.projected_commit_seq, after.status) == (3, "idle"), case
+            continue
+        assert after.candidate_state is None, (method.__name__, case)
         if case == "rebuilding behind":
             assert not started and _in_place(after) == _in_place(before), case
         elif case == "evicted":
@@ -1214,9 +1283,12 @@ async def _run_a_rebuild_is_made_in_place_whenever_beside_does_not_apply(state,
         else:
             assert started and _in_place(after) == _rebuilt_in_place(before, 3), case
 
-    # An escalation, beside not wanted: the fenced reset it always made.
-    for case, policy in (("in place mode", {}), ("rebuilds in place",
-                                                {"policy": _policy(buildForRebuilds=False)})):
+    # An escalation, beside not wanted: the fenced reset it always made; with loads in bulk, a
+    # graph that reads in place is reloaded in bulk beside its key instead.
+    escalations = (("in place mode", {}), ("rebuilds in place",
+                                           {"policy": _policy(buildForRebuilds=False)}))
+    for method, (case, policy) in [(m, c) for m in (merge, in_bulk) for c in escalations]:
+        monkeypatch.setattr(projection, "load_method", method)
         state.update({"policy": _policy(), "switch": True, **policy})
         gid, proj, _serving = await _seed(svc, fake)
         await svc.set_read_mode(gid, "in_place" if case == "in place mode" else "beside")
@@ -1224,6 +1296,11 @@ async def _run_a_rebuild_is_made_in_place_whenever_beside_does_not_apply(state,
         before = await _ps(gid)
         assert await proj._escalate(gid, before.epoch, "drift", "drift")
         after = await _ps(gid)
+        if method is in_bulk and case == "in place mode":
+            assert (after.candidate_state["mode"], after.candidate_state["rebuild"]) == (
+                "bulk", {"cause": "drift", "why": "drift"}), case
+            assert (after.projected_commit_seq, after.status) == (3, "idle"), case
+            continue
         assert after.candidate_state is None and _in_place(after) == {
             **_in_place(before), "projected": 0, "target": 3, "status": "rebuilding",
             "failed_attempts": 0, "pressure_failures": 0, "next_retry_at": None,

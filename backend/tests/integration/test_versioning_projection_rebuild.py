@@ -21,6 +21,10 @@ from backend.app.services.versioning.models import ProjectionStateORM
 from backend.app.services.versioning.projection import FalkorProjector
 
 
+# Rebuilds made in place, a full replay into the key that serves (``rebuilds_in_place``).
+pytestmark = pytest.mark.usefixtures("rebuilds_in_place")
+
+
 @contextlib.contextmanager
 def _deep_verify_on():
     """The single-scan deep CONTENT verify is ON by default now, but make it explicit for the holdback

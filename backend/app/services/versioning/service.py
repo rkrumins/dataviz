@@ -6633,9 +6633,19 @@ class GraphVersioningService:
         exactly the version they have, then switched to; dropped, the rebuild is made in place, as
         here (``drop_candidate``). A build in flight: a window's is replaced (its key retired at
         once), a rebuild's is already running (False), and a move's rebuilds too, its raw layer
-        coming from Postgres anyway (False when it already does)."""
+        coming from Postgres anyway (False when it already does).
+
+        A graph that reads anything but ``beside``, which :func:`_beside_ok` lets be built beside
+        its key, has its rebuild reloaded in bulk beside it while loads are in bulk
+        (``updates.loadMethod`` not Merge as before; ``candidates`` mode ``bulk``): its readers
+        keep the version they have until the switch, where in place they would keep a key being
+        rewritten. The worker loads it; with no room for a second copy it is made in place, as
+        here. A graph that reads ``beside`` follows New-version builds, as above."""
+        from .projection import load_method    # the projector imports this module
+
         policy = await build_policy.resolve()
         switch_on = await build_policy.switch_state()
+        loads_bulk = await load_method() != "merge"
         async with self._session() as s:
             await self._lock_graph(s, graph_id)
             await self._assert_not_bootstrapping(s, graph_id)
@@ -6662,18 +6672,20 @@ class GraphVersioningService:
                 return True
             if ps.status in ("projecting", "rebuilding") and ps.projected_commit_seq < ps.target_commit_seq:
                 return False
+            may_beside = _beside_ok(ps, graph, reason="rebuild")
+            mode = _read_mode(ps, graph).effective
             beside = candidates.beside_wanted(
-                read_mode=_read_mode(ps, graph).effective, switch_on=switch_on,
-                for_rebuilds=policy["buildForRebuilds"]) and _beside_ok(ps, graph,
-                                                                        reason="rebuild")
+                read_mode=mode, switch_on=switch_on,
+                for_rebuilds=policy["buildForRebuilds"]) and may_beside
+            bulk = candidates.bulk_rebuild_wanted(read_mode=mode, loads_bulk=loads_bulk) and may_beside
             _forget_build(ps)          # a window's build: the rebuild supersedes it
-            if not beside:
+            if not beside and not bulk:
                 _rebuild_in_place(ps, graph.main_head_commit_seq, cause="operator")
                 return True
             serving = ps.falkor_graph_name
             _record_build(
                 ps, state=candidates.new_state("rebuild", now=_now(),
-                                               rebuild={"cause": "operator"}),
+                                               rebuild={"cause": "operator"}, bulk=bulk),
                 name=keymigrate.build_key(serving, {serving, *(
                     e.get("name") for e in ps.retired_keys or [])}),
                 provider=ps.falkor_provider)
@@ -6682,7 +6694,8 @@ class GraphVersioningService:
         return True
 
     async def record_rebuild(self, graph_id: str, *, epoch: int, policy, switch_on: Optional[bool],
-                             cause: str, why: str, summaries_moved: bool = False) -> bool:
+                             cause: str, why: str, summaries_moved: bool = False,
+                             loads_bulk: bool = False) -> bool:
         """Build beside the serving key the rebuild the pass at ``epoch`` escalated to on its own
         (``FalkorProjector._escalate``: ``cause`` drift or failures, ``why``), when the policy
         (``candidates.beside_wanted``, from ``policy`` and ``switch_on``, read by the caller) and
@@ -6691,19 +6704,27 @@ class GraphVersioningService:
         window that escalated moved are owed the batch job (``rollup_state.moved``), as the
         rebuild in place would owe them, so that one keeps them if the build is dropped. False,
         nothing written, when the epoch moved, a build exists, or either says in place. The policy
-        is asked first, without the graph's lock: a graph that does not read ``beside`` answers at
-        once, so its rebuild in place never waits on that lock."""
+        is asked first, without the graph's lock: a graph neither way builds beside answers at once,
+        so its rebuild in place never waits on that lock.
+
+        ``loads_bulk`` (loads are in bulk, as the caller read ``updates.loadMethod``): a graph that
+        doesn't read ``beside``, but the row lets be built beside (:func:`_beside_ok`), has its
+        rebuild reloaded in bulk beside its key instead (``candidates`` mode ``bulk``), as an
+        operator's is."""
         async with self._session() as s:
             row = (await s.execute(
                 select(GraphORM.workspace_id, GraphORM.data_source_id,
                        ProjectionStateORM.owns_falkor_graph, ProjectionStateORM.read_mode)
                 .join(ProjectionStateORM, ProjectionStateORM.graph_id == GraphORM.id)
                 .where(GraphORM.id == graph_id))).first()
-        if row is None or not candidates.beside_wanted(
-                read_mode=build_policy.read_mode_for(
-                    workspace_id=row.workspace_id, data_source_id=row.data_source_id,
-                    platform_copy=bool(row.owns_falkor_graph), own=row.read_mode).effective,
-                switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"]):
+        if row is None:
+            return False
+        mode = build_policy.read_mode_for(
+            workspace_id=row.workspace_id, data_source_id=row.data_source_id,
+            platform_copy=bool(row.owns_falkor_graph), own=row.read_mode).effective
+        if not (candidates.bulk_rebuild_wanted(read_mode=mode, loads_bulk=loads_bulk)
+                or candidates.beside_wanted(read_mode=mode, switch_on=switch_on,
+                                            for_rebuilds=policy["buildForRebuilds"])):
             return False
         async with self._session() as s:
             await self._lock_graph(s, graph_id)
@@ -6713,15 +6734,20 @@ class GraphVersioningService:
                 .with_for_update().execution_options(populate_existing=True)
             )).scalar_one_or_none()
             if (ps is None or ps.epoch != epoch or ps.candidate_state is not None
-                    or not candidates.beside_wanted(
-                        read_mode=_read_mode(ps, graph).effective,
-                        switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"])
                     or not _beside_ok(ps, graph, reason="rebuild")):
+                return False
+            mode = _read_mode(ps, graph).effective
+            wanted = candidates.beside_wanted(
+                read_mode=mode, switch_on=switch_on, for_rebuilds=policy["buildForRebuilds"])
+            bulk = not wanted and candidates.bulk_rebuild_wanted(read_mode=mode,
+                                                                 loads_bulk=loads_bulk)
+            if not wanted and not bulk:
                 return False
             serving = ps.falkor_graph_name
             _record_build(
                 ps, state=candidates.new_state("rebuild", now=_now(),
-                                               rebuild={"cause": cause, "why": why}),
+                                               rebuild={"cause": cause, "why": why},
+                                               bulk=bulk),
                 name=keymigrate.build_key(serving, {serving, *(
                     e.get("name") for e in ps.retired_keys or [])}),
                 provider=ps.falkor_provider,

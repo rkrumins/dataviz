@@ -816,13 +816,18 @@ already (`busy`) or holds (`fork`, `loading`, …).
 **The load.** An admitted load pins a fresh platform key placed on the chosen master (§17), marks
 the graph `rehydrating` at watermark 0 with `rehydrating_since` (a compare-and-swap under the row's
 lock: one load per graph), and nudges the projection lane, whose next pass — single-flight under the
-graph's projection lock — is the load: a full seed of the key from Postgres, a page at a time above
-`GRAPHVER_PROJECTION_RECONCILE_STREAMED_ABOVE` entities. The key the graph had goes to
+graph's projection lock — is the load: `main`'s whole head written into the key in bulk, by
+`updates.loadMethod` (FalkorDB's bulk loader, or Cypher `CREATE` where it's refused;
+[04](04-projection-and-cache.md) §3, "Loading a whole version in bulk"). Under "Merge as before",
+or after two failed loads in a row, it is a full seed of the key from Postgres, a page at a time
+above `GRAPHVER_PROJECTION_RECONCILE_STREAMED_ABOVE` entities, as before. A worker process loads
+one graph at a time: another load due in it waits about 15 s and asks again, counting no failure.
+The key the graph had goes to
 `retired_keys`, for the retire pass to drop should its eviction not have. A graph whose rollups live
 in a dedicated graph keeps its key — that graph is named from it — and its load first drops whatever
 is in it (a rollup job may have written it back, summaries stamp and all). The graph stays
-`rehydrating` through the seed, and its watermark is not fresh, so its reads stay on Postgres even
-once the seed has published. It serves reads only once its key also holds the summaries its readers
+`rehydrating` through the load, and its watermark is not fresh, so its reads stay on Postgres even
+once the load has published. It serves reads only once its key also holds the summaries its readers
 need: a summaries build's stamp, or none needed (no lineage in its ontology, its rollups in a
 dedicated key, no aggregation wired in). An ontology that cannot be read (the management database
 down) is not "no lineage": the load waits for the next pass. One whose ontology stays unreadable for

@@ -148,6 +148,8 @@ _PWG_SYSTEM = {"platform": "system_admin", "workspace": "system_admin", "graph":
 _BUILDS_ON = (Requirement(feature="candidateKeysEnabled", why="switch_off"),)
 _RESIDENCY_ON = (Requirement(feature="residencyEnabled", why="switch_off"),)
 _GUARD_ON = (Requirement(setting="imports.replaceGuard", one_of=(True,), why="guard_off"),)
+_LOADS_IN_BULK = (Requirement(setting="updates.loadMethod", one_of=("bulk_then_cypher", "bulk", "cypher"),
+                              why="not_used_by_load_method"),)
 
 _NEXT_READ = ("next_read", "The next read of each graph. A save reaches every process within seconds.")
 _NEXT_WRITE = ("next_write", "The next write, once the worker reads its settings again, which it does "
@@ -305,6 +307,15 @@ def _rec_reads_graph(values, facts):
 # ---------------------------------------------------------------------------------------------
 # Examples, rendered with the values in force
 # ---------------------------------------------------------------------------------------------
+
+def _ex_bulk_above(values, facts):
+    pct, least = _v(values, "updates.bulkAbovePct"), _v(values, "updates.bulkAboveItems")
+    if pct is None or least is None:
+        return ""
+    need = max(int(least), -(-1_000_000 * int(pct) // 100))
+    return (f"A graph of 1,000,000 items is reloaded in bulk when one update changes {need:,} or "
+            f"more of them; a smaller update is merged in.")
+
 
 def _ex_read_mode(values, facts):
     mode = _v(values, "reads.mode")
@@ -1214,6 +1225,259 @@ _UPDATES = (
                 "about 5 s, pages of 50,000 4.3 s."),
             aliases=("verify page", "scan page", "deep verify", "check step",
                      "GRAPHVER_PROJECTION_VERIFY_SCAN_PAGE"),
+        ),
+    ),
+    Setting(
+        key="updates.loadMethod",
+        category="updates",
+        label="Load whole versions with",
+        kind="choice",
+        default=Default("bulk_then_cypher", "GRAPHVER_PROJECTION_LOAD_METHOD",
+                        "PROJECTION_LOAD_METHOD"),
+        scopes=_P,
+        takes_effect=("next_pass", "Loads started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds."),
+        question="How should a graph's whole version be written into a new copy?",
+        section="large",
+        choices=(
+            Choice(
+                id="bulk_then_cypher", title="GRAPH.BULK, then Cypher",
+                short="Fastest, with a fallback",
+                promise=("Writes the whole version into a new, empty copy with the graph store's "
+                         "bulk loader. If the graph store refuses the bulk loader, writes the same "
+                         "copy with ordinary statements instead."),
+                effects={"update_speed": ("better", "The fastest way to load a whole version."),
+                         "availability": ("better", "The graph store is busy for under a second "
+                                                    "of the load, so other graphs barely notice "
+                                                    "it.")},
+                good_for="Most platforms: the fastest load the graph store accepts.",
+            ),
+            Choice(
+                id="bulk", title="GRAPH.BULK only", short="Bulk loader, else merge",
+                promise=("Writes with the graph store's bulk loader only. If the graph store "
+                         "refuses it, that version is merged in item by item, as before, and the "
+                         "graph shows why."),
+                effects={"update_speed": ("same", "As fast as the first choice while the bulk "
+                                                  "loader is accepted; a refused load merges, "
+                                                  "the slowest way.")},
+                good_for="Seeing at once when the graph store stops accepting the bulk loader.",
+            ),
+            Choice(
+                id="cypher", title="Cypher only", short="Statements into a new copy",
+                promise=("Writes the whole version into a new, empty copy with ordinary statements, "
+                         "never the bulk loader."),
+                effects={"update_speed": ("worse", "Slower than the bulk loader, faster than "
+                                                   "merging."),
+                         "availability": ("worse", "The graph store is busy for about a fifth of "
+                                                   "the load.")},
+                good_for="Graph stores that don't accept the bulk loader.",
+            ),
+            Choice(
+                id="merge", title="Merge as before", short="Item by item",
+                promise=("Merges a whole version into the copy item by item, as every smaller "
+                         "update is merged: the slowest way, and how whole versions were loaded "
+                         "before this setting."),
+                effects={"update_speed": ("worse", "The slowest way to load a whole version."),
+                         "availability": ("worse", "The graph store is busy for about a quarter "
+                                                   "of the load, the longest of the four.")},
+                good_for="Turning the faster loads off while a problem with them is looked into.",
+            ),
+        ),
+        guidance=Guidance(
+            summary=("How the worker writes a graph's whole version into a new copy: with the graph "
+                     "store's bulk loader, with ordinary statements, or by merging item by item."),
+            means=("When a graph's copy holds nothing readers can use (its first load, a reload "
+                   "after unloading, or a copy holding only the graph's empty first version), or a "
+                   "new-version build makes its copy from the database, the worker writes the "
+                   "graph's whole published version into a new, empty copy. The bulk loader sends "
+                   "the version in large batches and is the fastest; ordinary statements are "
+                   "slower, but every graph store accepts them; merging item by item is the "
+                   "slowest. Readers read from the database until the copy is written, then from "
+                   "the graph store. Copies that readers are using are still updated by merging "
+                   "only what changed. A load that fails is dropped, and the next attempt starts "
+                   "again; after two failed attempts the graph's whole version is merged instead."),
+            effects=(
+                Effect("update_speed", "GRAPH.BULK, then Cypher, and GRAPH.BULK only: a whole "
+                                       "version lands in about a third of the time merging "
+                                       "takes; Cypher only, in about two thirds.",
+                       "Merge as before: a whole version is merged item by item, the slowest "
+                       "way.", "high", "better"),
+                Effect("availability", "The bulk loader keeps the graph store busy for under a "
+                                       "second of a load, so other graphs on it barely notice it.",
+                       "Cypher only keeps it busy for about a fifth of the load, and Merge as "
+                       "before for about a quarter of a load three times as long.", "medium",
+                       "better"),
+            ),
+            change_when=(
+                "Graphs read from the database for long after a first load, a reload or a large "
+                "update: keep GRAPH.BULK, then Cypher.",
+                "The graph store doesn't accept the bulk loader: choose Cypher only, so loads stop "
+                "trying it first.",
+                "A loaded copy differs from the database: choose Merge as before while it's looked "
+                "into.",
+            ),
+            recommended=Recommendation(
+                "bulk_then_cypher", "The fastest load the graph store accepts: the bulk loader, "
+                                    "else ordinary statements."),
+            risk="low",
+            risk_note=("Merge as before is several times slower for a whole version, and readers "
+                       "read from the database until it lands. GRAPH.BULK only merges a version "
+                       "the graph store refuses to load in bulk."),
+            symptoms=("Graphs read from the database for long after a large update",
+                      "Loading a graph takes too long"),
+            example=lambda values, facts: {
+                "bulk": ("A whole version is written into a new copy with the graph store's bulk "
+                         "loader; if the graph store refuses it, the version is merged item by "
+                         "item."),
+                "cypher": ("A whole version is written into a new copy with ordinary statements."),
+                "merge": "A whole version is merged into the copy item by item.",
+            }.get(_v(values, "updates.loadMethod"),
+                  "A whole version is written into a new copy with the graph store's bulk loader, "
+                  "or with ordinary statements if the graph store refuses it."),
+            evidence=(
+                "bulk_load.load_main reads main's head in one REPEATABLE READ snapshot (the "
+                "entity_heads join), builds items with the seed's builders and rules, and writes a "
+                "fresh key with GRAPH.BULK (calls of about 32 MB) or Cypher CREATE (batches of "
+                "5,000), then makes the urn indexes and waits for them. projection."
+                "_project_graph_locked loads in bulk only where the key serves no reader "
+                "(_may_load: from <= 1, holding <= 1 version, nothing quarantined, fewer than 2 "
+                "failed passes), and _build_seed loads a beside build's raw phase. Under 'bulk' a "
+                "refused load merges the version, with a note in the key's meta so a resumed merge "
+                "isn't restarted; 'merge' keeps the seed and catch-up paths. Only the projection "
+                "worker loads in bulk (FalkorProjector(bulk_loads=True)); a web process's inline "
+                "pass leaves the load to it. Measured at 1M nodes + 1M "
+                "relationships on 4 CPUs, a key holding only genesis to serving the version "
+                "(bulk_bench, one pass each): GRAPH.BULK 98.8 s (FalkorDB busy 0.5 s, worker CPU "
+                "73 s, peak 539 MB), Cypher CREATE 189.1 s (37.7 s, 90 s, 335 MB), merging 284.6 s "
+                "(69.2 s, 155 s, 225 MB); every key matched Postgres. One load runs at a time in a "
+                "worker process (_take_load_slot); another waits about 15 s, not counted a "
+                "failure."),
+            aliases=("bulk load", "GRAPH.BULK", "Cypher", "hydration", "load method",
+                     "first load", "GRAPHVER_PROJECTION_LOAD_METHOD"),
+        ),
+    ),
+    Setting(
+        key="updates.bulkAbovePct",
+        category="updates",
+        label="Reload in bulk when an update changes",
+        kind="percent",
+        default=Default(30, "GRAPHVER_PROJECTION_BULK_ABOVE_PCT", "PROJECTION_BULK_ABOVE_PCT"),
+        scopes=_PWG_SYSTEM,
+        takes_effect=("next_pass", "Updates started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds. A reload already "
+                                   "under way carries on."),
+        question=("How much of a graph must one update change for its copy to be reloaded in bulk "
+                  "rather than have the changes merged in?"),
+        section="large",
+        range=(1, 100),
+        unit="% of the graph",
+        requires=_LOADS_IN_BULK,
+        uses=("updates.bulkAboveItems", "updates.loadMethod", "reads.mode"),
+        guidance=Guidance(
+            summary=("The share of a graph an update must change for the worker to reload the graph's "
+                     "copy in bulk, beside the copy readers use, instead of merging the changes in "
+                     "one by one."),
+            means=("Merging writes each changed item into the copy readers use, one by one. A reload "
+                   "loads the whole newest version from the database into a new copy beside it, in "
+                   "bulk, then switches readers to it. A reload costs about a third of what merging "
+                   "costs per item, but it writes every item of the graph, so it wins once about a "
+                   "third of the graph changes. An update is reloaded when it reaches both this share "
+                   "of the items in the copy and the number below. Until the switch, readers keep the "
+                   "version the copy holds, or with Always the latest read the newest one from the "
+                   "database; the old copy is kept for a while after for reads still running. A "
+                   "reload needs room for a second copy: with none, the update is merged, as before "
+                   "(with Keep serving, switch when ready, With no room decides). Rebuilds of a copy "
+                   "readers use are reloaded the same way, whatever their size."),
+            effects=(
+                Effect("update_speed", "Fewer updates are reloaded: more large updates are merged, "
+                                       "the slower way.",
+                       "More updates are reloaded in bulk: large updates land sooner.", "high",
+                       "worse"),
+                Effect("memory", "Fewer updates need room for a second copy.",
+                       "More updates need room for a second copy of the graph while they load.",
+                       "medium", "better"),
+                Effect("database_load", "Fewer updates read the whole graph from the database.",
+                       "More updates read the whole graph from the database at once.", "low",
+                       "better"),
+            ),
+            change_when=(
+                "Large imports into a graph take long to reach its copy: lower it.",
+                "Graph store nodes run short of memory while copies reload: raise it, or give the "
+                "nodes more room.",
+            ),
+            recommended=Recommendation(
+                30, "Merging costs about three times what a bulk load does per item, so a reload of "
+                    "the whole graph wins once about a third of it changes."),
+            risk="low",
+            risk_note=("Set low, small updates reload the whole graph, which needs room for a second "
+                       "copy each time; set high, large updates merge, the slower way."),
+            symptoms=("A large import takes long to reach the graph's copy",
+                      "A graph reads from the database for a long time after a large update"),
+            example=_ex_bulk_above,
+            evidence=(
+                "projection._queue_build counts the catch-up's version rows (projected, head], no "
+                "further than needed, and reads the serving key's nodes and relationships "
+                "(reconcile.falkor_counts); at candidates.bulk_need rows (max(bulkAboveItems, "
+                "ceil(items x bulkAbovePct / 100))) it asks for a build in mode bulk, which seeds "
+                "main's head with bulk_load into a key beside the serving one, catches it up, checks "
+                "its counts against Postgres and switches (switch_to_candidate). Only the worker's "
+                "projector reloads (bulk_loads); a web process leaves it to it. No room for the seed "
+                "(residency.admit_build_seed), or loads that failed twice: the build is dropped and "
+                "the window merged in place (drop_candidate). Measured at 1M nodes + 1M "
+                "relationships on 4 CPUs: merging a whole version 230 s, loading it in bulk "
+                "73-99 s."),
+            aliases=("bulk reload", "reload threshold", "hybrid", "full load", "rebuild beside",
+                     "GRAPHVER_PROJECTION_BULK_ABOVE_PCT"),
+        ),
+    ),
+    Setting(
+        key="updates.bulkAboveItems",
+        category="updates",
+        label="…and at least",
+        kind="count",
+        default=Default(100_000, "GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS", "PROJECTION_BULK_ABOVE_ITEMS"),
+        scopes=_PWG_SYSTEM,
+        takes_effect=("next_pass", "Updates started after the change, once the worker reads its "
+                                   "settings again, which it does within seconds. A reload already "
+                                   "under way carries on."),
+        question="How many items must one update change, at least, for a graph's copy to be reloaded?",
+        section="large",
+        range=(1_000, 100_000_000),
+        unit="items",
+        requires=_LOADS_IN_BULK,
+        uses=("updates.bulkAbovePct", "updates.loadMethod"),
+        guidance=Guidance(
+            summary=("The fewest items an update must change for the worker to reload a graph's copy "
+                     "in bulk, whatever share of the graph that is."),
+            means=("An update is reloaded in bulk only when it changes at least this many items as "
+                   "well as the share above. Smaller updates are merged, which takes seconds anyway, "
+                   "so a small graph isn't reloaded whole each time a third of it changes, and needs "
+                   "no room for a second copy."),
+            effects=(
+                Effect("update_speed", "Medium-sized updates are merged rather than reloaded.",
+                       "Smaller updates are reloaded too.", "low", "worse"),
+                Effect("memory", "Fewer graphs need room for a second copy while they reload.",
+                       "Small graphs reload more often, each needing room for a second copy.", "low",
+                       "better"),
+            ),
+            change_when=(
+                "Small graphs reload often and the graph store is short of memory: raise it.",
+                "Updates of a few tens of thousands of items to small graphs take long to land: "
+                "lower it.",
+            ),
+            recommended=Recommendation(
+                100_000, "Merging 100,000 items takes about 10 seconds, so smaller updates gain "
+                         "little from a reload."),
+            risk="low",
+            risk_note=("Set low, small graphs reload whole often, each time needing room for a "
+                       "second copy."),
+            symptoms=("Small graphs reload often", "Graph store memory runs short while copies reload"),
+            example=_ex_bulk_above,
+            evidence=(
+                "candidates.bulk_need: max(bulkAboveItems, ceil(items x bulkAbovePct / 100)) version "
+                "rows. Merging lands about 9,000 items a second at 1M + 1M (230 s for a whole "
+                "version), so updates under 100,000 items merge in seconds."),
+            aliases=("bulk reload minimum", "reload threshold", "GRAPHVER_PROJECTION_BULK_ABOVE_ITEMS"),
         ),
     ),
 )
@@ -3611,6 +3875,9 @@ WHY: Tuple[Why, ...] = (
         {"setting": "drafts.levels", "to": "any"}),
     Why("guard_off", "The replace guard is off, so this limit isn't checked.",
         {"setting": "imports.replaceGuard", "to": True}),
+    Why("not_used_by_load_method", "Not used: whole versions are merged item by item (Merge as "
+                                   "before), so every update is merged.",
+        {"setting": "updates.loadMethod", "to": "bulk_then_cypher"}),
 )
 
 # ---------------------------------------------------------------------------------------------
