@@ -56,7 +56,8 @@ from .base import GraphDataProvider
 from .index_policy import edge_index_ddl
 from backend.common.interfaces.provider import ProviderConfigurationError, children_batch_by_query
 from backend.common.derived_artifacts import (
-    DERIVED_EDGE_TYPES, is_derived_edge_type, is_derived_label,
+    DERIVED_EDGE_TYPES, HELPER_META_ATTRIBUTE_NAMES, HELPER_META_MARK_DIRTY, is_derived_edge_type,
+    is_derived_label,
 )
 from backend.common.moments import from_cell
 from backend.common.providers.identity import (
@@ -1723,6 +1724,11 @@ _RESERVED_NODE_KEYS: frozenset = frozenset({
     # unreserved, it read back as a user property on every projected node — and a
     # canvas save wrote the browser's rounded copy of the 19-digit int64 back over it.
     "gvHash",
+    # The Graph board's stored helpers, which newer builds keep on the nodes of a key the platform
+    # owns (``derived_artifacts.HELPER_NODE_KEYS``): child and parent counts, a parent's
+    # generation, and the name's split words. Bookkeeping: reserved, so the projector's keep-set
+    # never strips them and no reader shows them.
+    "gxCc", "gxPc", "gxGen", "gxAlt",
 })
 
 
@@ -1746,9 +1752,11 @@ _RESERVED_NODE_KEYS: frozenset = frozenset({
 #: * ``gvHash`` / ``reconciling`` — the projector's in-place reconcile: the
 #:   content fingerprint on every projected node and edge, and the
 #:   ``_GVRollupMeta`` flag that marks a reconcile's rollup writes in flight.
+#: * the board helpers' stamp (``derived_artifacts.HELPER_META_ATTRIBUTE_NAMES``,
+#:   imported): what readers check before they trust the helpers.
 _PROJECTOR_ATTRIBUTE_NAMES: frozenset = frozenset({
     "confidence", "gvSeq", "seq", "purgedAt", "gvHash", "reconciling",
-})
+}) | frozenset(HELPER_META_ATTRIBUTE_NAMES)
 
 
 class AttributeNameLimitReached(RuntimeError):
@@ -10140,6 +10148,14 @@ class FalkorDBProvider(GraphDataProvider):
             logger.warning(f"clear_content_caches failed: {e}")
         finally:
             self._agg_meta_cached = None
+        # The Graph board's stored helpers, which newer builds keep in a key the platform owns, no
+        # longer follow the graph's relationships: their stamp goes dirty, so those builds count
+        # live until they write them whole again. A key with no stamp is left as it is. Marked
+        # before the bump, so readers read the stamp again.
+        try:
+            await self._query(HELPER_META_MARK_DIRTY, op="helpers.dirty")
+        except Exception as e:
+            logger.warning(f"clear_content_caches: the board helpers' stamp not marked dirty: {e}")
         # A confirmed out-of-band change may have dropped and rewritten the graph: a new
         # id catalogue under the same name. Every process's handles must forget the old
         # one, not only this provider's (graph_generation). Never raises.

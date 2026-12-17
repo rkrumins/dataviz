@@ -115,3 +115,30 @@ def test_records_that_the_graph_changed_for_every_process(bumps):
         _run(p.clear_content_caches())
 
         assert bumps == [("g", "source changed")]
+
+
+def test_marks_the_board_helpers_stamp_dirty_before_the_bump(bumps):
+    """A newer build keeps the Graph board's stored helpers on a key the platform owns, with a
+    stamp (``derived_artifacts.HELPER_META_LABEL``) that says whether readers may trust them. They
+    no longer follow a graph changed out of band: its stamp goes dirty, so that build counts live,
+    and before the bump that makes every process read it again. A failed write is swallowed, as
+    the rest."""
+    from backend.common.derived_artifacts import HELPER_META_MARK_DIRTY
+
+    for fails in (False, True):
+        bumps.clear()
+        sent = []
+        p = FalkorDBProvider(host="x", graph_name="g")
+        p._redis = None
+        p._ensure_connected = _noop_connect
+
+        async def _query(cypher, params=None, *, timeout=None, op=None, fails=fails, sent=sent):
+            sent.append((cypher, list(bumps)))
+            if fails:
+                raise ConnectionError("graph unreachable")
+        p._query = _query
+
+        _run(p.clear_content_caches())
+
+        assert sent == [(HELPER_META_MARK_DIRTY, [])]
+        assert bumps == [("g", "source changed")]

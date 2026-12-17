@@ -67,7 +67,7 @@ from .models import (
 from .service import (_HASH_EMPTY, _HASH_NONE, ConcurrencyError, GraphVersioningService,
                       _is_edge_payload, _property_names_column, _skeleton_columns, _skeleton_of,
                       bootstrap_unfinished)
-from backend.common.derived_artifacts import is_derived_label
+from backend.common.derived_artifacts import HELPER_META_MARK_DIRTY, is_derived_label
 
 # Reuse the existing reader's schema helpers verbatim so the projection is
 # byte-for-byte reader-compatible (a reader schema change flows through here too).
@@ -1350,6 +1350,13 @@ class FalkorProjector:
         # per commit and key.
         self._summaries_checked: Dict[str, object] = {}
 
+    async def _doubt_helpers(self, client) -> None:
+        """Before a pass writes a key the platform owns: the Graph board's stored helpers, which
+        newer builds keep there, are marked doubtful (their stamp dirty), since this build's
+        writes do not keep them. A newer build back on the key then counts live, and writes them
+        whole again before it trusts them. A key with no stamp is left as it is."""
+        await _q(client, HELPER_META_MARK_DIRTY)
+
     @staticmethod
     def default_graph_name(graph_id: str) -> str:
         # Fallback only — real graphs carry the data source's graph_name on
@@ -2097,6 +2104,8 @@ class FalkorProjector:
                     await self._restore_served(graph_id, mine, marker_seq, via="full_pass")
             if unspelled:
                 await self._learn_spelling(client, graph_id)
+            if owned:
+                await self._doubt_helpers(client)
             # What earlier passes quarantined goes first, so this pass's own writes land after it. A
             # full replay that resumes writes nothing again where its earlier passes were, so it
             # retries what they held, as a window does, rather than clearing it.
@@ -2888,6 +2897,7 @@ class FalkorProjector:
             started = time.monotonic()
             # A proof the node takes the writes below, which also makes a fresh key.
             await _q(client, "RETURN 1", timeout_ms=_READ_TIMEOUT_MS)
+            await self._doubt_helpers(client)
             found = await _read_cursor(client)
             resume, before = None, (False, 0, 0, None, None)
             if _resumes(found, 0, seq):
@@ -3069,6 +3079,7 @@ class FalkorProjector:
             # would make a partial key that only the switch's check would catch. A fresh copy.
             raise RuntimeError(f"the build's key holds version {marker}, not {seq}"
                                if exists else "the build's key is gone")
+        await self._doubt_helpers(client)
         level_map = await self._resolve_level_map(graph_id)
         started = time.monotonic()
         cursor: Optional[_Cursor] = None
