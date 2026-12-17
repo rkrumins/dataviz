@@ -113,12 +113,22 @@ describe('Workspace → Versioned graphs: what a person meets', () => {
         const target = workspaceValues().values.find((r) => r.key === 'updates.statementTargetMs')!
         expect(fixed.getByText(S['updates.statementTargetMs'].label)).toBeInTheDocument()
         expect(fixed.getByText(formatValue(S['updates.statementTargetMs'], target.effective))).toBeInTheDocument()
-        expect(updates.queryByRole('article')).not.toBeInTheDocument()
-        expect(updates.getByText('Only a system admin sets these, for the whole platform')).toBeInTheDocument()
+        expect(fixed.queryByRole('article')).not.toBeInTheDocument()
+        // Its only settings a workspace holds, the bulk-reload thresholds, are a system admin's to
+        // set: read-only cards, saying so.
+        expect(updates.getAllByRole('article')).toHaveLength(2)
+        for (const key of ['updates.bulkAbovePct', 'updates.bulkAboveItems']) {
+            expect(row(key).getByText('Only a system admin can change it here.')).toBeInTheDocument()
+        }
+        // A category only the platform sets says so, with no cards.
+        const database = within(screen.getByRole('region', { name: CATALOGUE.categories.find((c) => c.id === 'database')!.label }))
+        expect(database.queryByRole('article')).not.toBeInTheDocument()
+        expect(database.getByText('Only a system admin sets these, for the whole platform')).toBeInTheDocument()
         // Of the two read settings, the workspace sets both.
         const rail = screen.getByRole('navigation', { name: 'Setting categories' })
         expect(within(rail).getByRole('button', { name: /Reads & consistency/ })).toHaveTextContent('2 values set here')
-        expect(within(rail).getByRole('button', { name: /Updates & loading/ })).toHaveTextContent('Platform-wide')
+        expect(within(rail).getByRole('button', { name: /Updates & loading/ })).toHaveTextContent('All inherited')
+        expect(within(rail).getByRole('button', { name: /Database reads/ })).toHaveTextContent('Platform-wide')
         // A switch is the platform's: shown, not flipped.
         expect(screen.getAllByText('Switch for this category').length).toBeGreaterThan(0)
         expect(screen.queryByRole('switch', { name: 'Graph residency' })).not.toBeInTheDocument()
