@@ -131,7 +131,7 @@ export function PropertyBrowser({
             .catch(() => notify('error', `Couldn't copy “${key}”`))
     }
 
-    const { catalog, reading, error, unavailable, refresh } = usePropertyCatalog(viewId, subject)
+    const { catalog, reading, error, unavailable, waiting, refresh } = usePropertyCatalog(viewId, subject)
     // The entities the relationships run between: their count, once the view's entities are read.
     const ends = usePropertyCatalog(edges ? viewId : '', 'entities').catalog
     const endCount = edges && ends?.status === 'complete' ? ends.entities : null
@@ -237,9 +237,15 @@ export function PropertyBrowser({
             <div className="flex flex-col items-center gap-2 px-3 py-6 text-[11px] text-ink-muted">
                 <span className="inline-flex items-center gap-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Reading every {words.one} in this view…
+                    {waiting ? 'Waiting for the graph…' : `Reading every ${words.one} in this view…`}
                 </span>
-                <ProgressBar value={reading ?? 0} label={`Reading every ${words.one} in this view`} className="w-40" />
+                {waiting ? (
+                    <span className="text-[10.5px] text-ink-muted/80">
+                        It's still loading or busy. Its {edges ? 'relationship properties' : 'properties'} are read as soon as it answers.
+                    </span>
+                ) : (
+                    <ProgressBar value={reading ?? 0} label={`Reading every ${words.one} in this view`} className="w-40" />
+                )}
                 {edges && (
                     <span className="text-[10.5px] text-ink-muted/80">
                         The relationships between {endCount !== null ? `the ${endCount.toLocaleString()}` : 'the'} entities in this view, every one counted

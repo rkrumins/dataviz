@@ -34,6 +34,10 @@ export interface PropertyCatalogState {
     /** This view's catalog can't be read here (a share link, a provider
      *  without one). */
     unavailable: boolean
+    /** The graph can't answer just yet — still loading, as while FalkorDB
+     *  catches up on it, or busy: the read asks again by itself, for up to
+     *  three minutes (``reading`` is 0 meanwhile). */
+    waiting?: boolean
     /** Read the view again. */
     refresh: () => void
 }
@@ -54,7 +58,7 @@ function remember(provider: object, viewId: string, catalog: SearchCatalogResult
 }
 
 
-type CatalogEvent = { answer: SearchCatalogResult } | { error: unknown }
+type CatalogEvent = { answer: SearchCatalogResult } | { error: unknown } | { waiting: true }
 
 /** One read of a view's catalog, and the readers following it. */
 interface SharedRead {
@@ -88,6 +92,7 @@ function joinRead(provider: RemoteGraphProvider, viewId: string, subject: Catalo
             subject,
             refresh,
             onUpdate: (answer) => tell({ answer }),
+            onWaiting: () => tell({ waiting: true }),
         }).catch((error: unknown) => tell({ error }))
         under.set(key, (read = started))
     }
@@ -109,6 +114,7 @@ interface ViewState {
     running: SearchCatalogResult | null
     error: string | null
     refused: boolean
+    waiting: boolean
 }
 
 
@@ -141,13 +147,17 @@ export function usePropertyCatalog(viewId: string, subject: CatalogSubject = 'en
                 const { answer } = event
                 if (answer.status === 'complete') remember(provider, kept, answer)
                 update((s) => (answer.status === 'complete'
-                    ? { ...s, complete: answer, running: null, error: null, refused: false }
-                    : { ...s, running: answer, error: null }))
+                    ? { ...s, complete: answer, running: null, error: null, refused: false, waiting: false }
+                    : { ...s, running: answer, error: null, waiting: false }))
+                return
+            }
+            if ('waiting' in event) {
+                update((s) => ({ ...s, error: null, refused: false, waiting: true }))
                 return
             }
             const status = httpStatusOf(event.error)
             const refused = status === 403 || status === 501
-            update((s) => ({ ...s, running: null, refused,
+            update((s) => ({ ...s, running: null, refused, waiting: false,
                              error: refused ? null : (event.error as Error).message }))
         })
         // ``kept`` is the subject, the view and the branch; ``draftKey`` how far the draft has got.
@@ -159,16 +169,17 @@ export function usePropertyCatalog(viewId: string, subject: CatalogSubject = 'en
         [viewId],
     )
     const state = held && held.viewId === kept ? held : fresh(provider, kept)
-    const { complete, running } = state
+    const { complete, running, waiting } = state
     const progress = running?.progress
     return {
         catalog: complete ?? running,
         reading: running
             ? (progress && progress.total > 0
                 ? Math.min(99, Math.floor((progress.scanned / progress.total) * 100)) : 0)
-            : null,
+            : waiting ? 0 : null,
         error: state.error,
         unavailable: !(provider instanceof RemoteGraphProvider) || state.refused,
+        waiting,
         refresh,
     }
 }
@@ -176,5 +187,5 @@ export function usePropertyCatalog(viewId: string, subject: CatalogSubject = 'en
 
 function fresh(provider: object, viewId: string): ViewState {
     return { viewId, complete: remembered(provider, viewId), running: null,
-             error: null, refused: false }
+             error: null, refused: false, waiting: false }
 }

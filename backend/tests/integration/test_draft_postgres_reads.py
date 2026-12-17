@@ -11,7 +11,8 @@ main as the draft found it, once with main moved on after the draft branched (wh
 since must not show through):
 
 * every read answers exactly what the same read answers from the version log (heads reads off) —
-  node for node, edge for edge, page for page, in the same order;
+  node for node, edge for edge, page for page, in the same order — but a search, which finds the
+  names that start with the text and exact urns and qualified names, as main's does;
 * the overlay over main's reader holds the same top level, page for page as a set;
 * each read loads the values of what it serves (and their parents and ends), never the draft's.
 """
@@ -227,11 +228,13 @@ async def _run(main_moves_on: bool) -> None:
     assert [_node_view(n) for n in got] == [_node_view(n) for n in want]
     assert {n.urn for n in got} == {"P1.m2", "P2.m3", "P0.m1", kids[5], roots[3]}
     assert next(n for n in got if n.urn == "P0.m1").display_name == "main 0.1"
-    for q in ("kid 01", "renamed", "main 3", "q.r"):
-        got, want = await both(lambda: pg.search_nodes(q, limit=10), most=10 * 3)
-        assert [_node_view(n) for n in got] == [_node_view(n) for n in want], q
-    got, _want = await both(lambda: pg.search_nodes("renamed", limit=10))
-    assert {n.urn for n in got} == {"P1.m2", "P2.m3"}
+    # Not what the log finds (any text inside), so not against it (test_draft_postgres_names.py).
+    kid_names = sorted((f"kid {(i * 37) % HUB_KIDS:03d}", k) for i, k in enumerate(kids))
+    for q, found in (("kid 01", [k for name, k in kid_names if name.startswith("kid 01")]),
+                     ("renamed", []), ("zz main", ["P1.m2"]), ("AA main", ["P2.m3"]),
+                     ("main 3.", [f"P3.m{c}" for c in range(6)]), ("q.P1.m2", ["P1.m2"])):
+        got, _want = await both(lambda: pg.search_nodes(q, limit=10), most=10 * 3)
+        assert [n.urn for n in got] == found, q
 
     # ── one node at a time ──
     for urn in ("H", "P0", "P1.m2", kids[7], roots[0], "P4.m5", "P3", "P0.late", "nope"):

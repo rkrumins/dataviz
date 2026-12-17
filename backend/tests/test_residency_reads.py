@@ -219,6 +219,115 @@ async def test_node_degrees_on_a_graph_out_of_falkordb_is_a_503(asked, monkeypat
     assert _loads(asked) == ["g"]
 
 
+# ── counts and the property catalog while FalkorDB catches up ──────────────────────────────────
+class _Searching:
+    """The search routes' service, counting or listing properties on ``provider`` as
+    AdvancedSearchService does."""
+
+    def __init__(self, provider):
+        self.provider = provider
+
+    async def counts(self, body, *, run_context):
+        return await self.provider.deep_search_count(None, context=None)
+
+    async def catalog(self, body, *, run_context):
+        return await self.provider.deep_search_catalog(None, context=None, wait_ms=0)
+
+
+_ROUTES = pytest.mark.parametrize("route", ["counts", "catalog"])
+
+
+async def _refusal(monkeypatch, provider, route) -> G.HTTPException:
+    """What ``POST /search/counts`` or ``POST /search/catalog`` on ``provider`` answers with."""
+    async def no_version(engine):
+        return None
+
+    monkeypatch.setattr(G, "_rule_service", lambda *args: _Searching(provider))
+    monkeypatch.setattr(G, "_search_data_version", no_version)
+    monkeypatch.setattr(G, "_statement_admission", lambda engine: None)
+    call = G.search_counts if route == "counts" else G.search_catalog
+    with pytest.raises(G.HTTPException) as caught:
+        await call(SimpleNamespace(), SimpleNamespace(headers={}), ws_id=None,
+                   dataSourceId=None, branchId=None,
+                   engine=SimpleNamespace(provider=provider), session=None,
+                   can_read_view=None)
+    return caught.value
+
+
+@_ROUTES
+async def test_counts_and_the_catalog_of_a_graph_catching_up_ask_again_rather_than_turn_off(
+        asked, monkeypatch, route):
+    """While FalkorDB catches up on a published graph, its reader in Postgres can't count or list
+    its properties. Both answered 501, which the app reads as "this view can't": the panel turned
+    the view's counts off until the page was reloaded — the recipe gallery's, the type chips', the
+    sentence builder's — and the Properties panel, the export dialog and the schema inspector said
+    the view's properties weren't available until the view changed, though FalkorDB caught up
+    minutes later. Both answer 503 with Retry-After, which the app waits out and asks again: on
+    the published graph, on a large draft read from Postgres over it, and on a draft overlaid on
+    it."""
+    from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
+    from backend.app.providers.versioned_branch_provider import (_NO_DEEP_SEARCH,
+                                                                 VersionedBranchProvider)
+    main = VersionedBranchProvider(None, graph_id="g", branch_id="main")
+    large = VersionedBranchProvider(None, graph_id="g", branch_id="br_d", search_base=main)
+    overlaid = DraftOverlayProvider(main, svc=None, graph_id="g", branch_id="br_d")
+    for provider in (main, large, overlaid):
+        exc = await _refusal(monkeypatch, provider, route)
+        assert exc.status_code == 503 and exc.headers == {"Retry-After": "15"}
+        assert exc.detail == {"type": "graph_catching_up", "retryAfter": 15,
+                              "message": _NO_DEEP_SEARCH}
+    assert asked == []      # FalkorDB holds the graph: nothing to load
+
+
+@_ROUTES
+async def test_counts_and_the_catalog_waiting_will_not_bring_are_refused_as_before(
+        asked, monkeypatch, route):
+    """A fork read from Postgres counts and lists properties on its parent, and a provider without
+    deep search never does: 501, as before."""
+    from backend.app.providers.versioned_branch_provider import (FORK_NO_DEEP_SEARCH,
+                                                                 VersionedBranchProvider)
+    fork = VersionedBranchProvider(None, graph_id="f", branch_id="main",
+                                   deep_search_gap=FORK_NO_DEEP_SEARCH)
+    exc = await _refusal(monkeypatch, fork, route)
+    assert exc.status_code == 501 and exc.detail == FORK_NO_DEEP_SEARCH
+
+    class _NoRules:
+        async def deep_search_count(self, query, *, context, advance=True):
+            raise NotImplementedError()
+
+        async def deep_search_catalog(self, scope, *, context, wait_ms, **kwargs):
+            raise NotImplementedError()
+
+    exc = await _refusal(monkeypatch, _NoRules(), route)
+    assert exc.status_code == 501 and "_NoRules" in exc.detail
+
+
+@_ROUTES
+async def test_counts_and_the_catalog_of_a_graph_out_of_falkordb_still_ask_for_its_load(
+        asked, monkeypatch, route):
+    from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
+    residency.READING.set(residency.Reading(graph_id="g", state="evicted", retry_after=45))
+    exc = await _refusal(monkeypatch, VersionedBranchProvider(None, graph_id="g", branch_id="main"),
+                         route)
+    assert exc.status_code == 503 and exc.headers == {"Retry-After": "45"}
+    assert exc.detail["type"] == "graph_loading"
+    await asyncio.sleep(0)
+    assert _loads(asked) == ["g"]
+
+
+async def test_other_reads_of_a_graph_catching_up_are_refused_as_before(asked):
+    """Only counts and the property catalog wait: a search, rule membership and the rest keep
+    their 501 and its message, which the panel shows (the search box's own search is answered by
+    name from Postgres meanwhile)."""
+    from backend.app.providers.versioned_branch_provider import (_NO_DEEP_SEARCH,
+                                                                 VersionedBranchProvider)
+    provider = VersionedBranchProvider(None, graph_id="g", branch_id="main")
+    with pytest.raises(NotImplementedError) as refused:
+        await provider.deep_search_count(None, context=None)
+    exc = G._map_not_implemented(SimpleNamespace(provider=provider), refused.value)
+    assert exc.status_code == 501 and exc.detail == _NO_DEEP_SEARCH
+
+
 # ── who else reads a key ─────────────────────────────────────────────────────────────────────────
 async def test_the_keys_other_readers_hold_are_found_in_two_reads(monkeypatch):
     """A key another live data source reads (by name, or as its dedicated key) through the same

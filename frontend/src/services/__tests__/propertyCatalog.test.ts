@@ -68,4 +68,35 @@ describe('followCatalog', () => {
         await expect(followCatalog({ searchCatalog } as unknown as RemoteGraphProvider, 'v'))
             .rejects.toThrow('Service Unavailable')
     })
+
+    it('waits out a graph that is still loading, saying so, then follows the catalog to the end', async () => {
+        // While FalkorDB catches up on a published graph, the server answers 503 with Retry-After:
+        // asked again, backing off, for up to three minutes, as a search's counts are.
+        vi.useFakeTimers()
+        try {
+            const searchCatalog = vi.fn()
+                .mockRejectedValueOnce(Object.assign(new Error('API Error 503'), { status: 503, retryAfterMs: 15_000 }))
+                .mockResolvedValueOnce(answer({ status: 'complete', entities: 7 }))
+            const onWaiting = vi.fn()
+            const done = followCatalog({ searchCatalog } as unknown as RemoteGraphProvider, 'v', { onWaiting })
+            await vi.advanceTimersByTimeAsync(10)
+            expect(onWaiting).toHaveBeenCalledTimes(1)
+            expect(searchCatalog).toHaveBeenCalledTimes(1)
+
+            await vi.advanceTimersByTimeAsync(16_000)
+            await expect(done).resolves.toMatchObject({ status: 'complete', entities: 7 })
+            expect(searchCatalog).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('rejects a refusal at once: waiting would not bring it', async () => {
+        const searchCatalog = vi.fn(async () => { throw Object.assign(new Error('Not Implemented'), { status: 501 }) })
+        const onWaiting = vi.fn()
+        await expect(followCatalog({ searchCatalog } as unknown as RemoteGraphProvider, 'v', { onWaiting }))
+            .rejects.toThrow('Not Implemented')
+        expect(searchCatalog).toHaveBeenCalledTimes(1)
+        expect(onWaiting).not.toHaveBeenCalled()
+    })
 })

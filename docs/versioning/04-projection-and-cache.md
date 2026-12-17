@@ -512,8 +512,11 @@ in `service.py`, reported on the watermark as `served` (with its `served_revisio
   Meanwhile eviction leaves the graph alone and the capacity planner keeps room on its master for
   the rest of the window ([17](17-forks-and-residency.md) §11): evicted there, the key would lose
   the pages written and the version it serves.
-- **Reads from Postgres are bounded.** A graph the key holds no version of is read from Postgres,
-  each read composing the whole graph. Each read takes a place among the process's and the graph's
+- **Reads from Postgres are bounded.** A graph the key holds no version of is read from Postgres:
+  its published version a page at a time through its own head pointers, as a large draft is
+  (`draft_heads.reader_of`; [09](09-scale-limits-and-roadmap.md) §2, "Opening a published graph of
+  millions from Postgres"), and an earlier version, or a fork's, by composing it from the version
+  log. Each read takes a place among the process's and the graph's
   ([Reads at once per process](/guide/versioned-graph-settings#database-readsperprocess), [Reads at
   once per graph](/guide/versioned-graph-settings#database-readspergraph); past them `429`), and each
   statement is cut off at [Longest read](/guide/versioned-graph-settings#database-readtimeoutms)

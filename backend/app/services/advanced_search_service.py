@@ -1560,8 +1560,9 @@ class AdvancedSearchService:
                 "(IsOrphan, HasIncoming, withinHops with edgeClass='lineage') "
                 "will compile-fail at runtime.",
             )
-        except AttributeError:
-            # Non-FalkorDB provider — diagnostic info just unavailable.
+        except (AttributeError, NotImplementedError):
+            # Non-FalkorDB provider, or a graph read from Postgres that answered a search by
+            # name — diagnostic info just unavailable.
             pass
 
         # Only a provider that answered "none" has no lineage edge types —
