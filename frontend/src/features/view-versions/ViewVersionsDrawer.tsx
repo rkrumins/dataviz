@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils'
 import { timeAgo } from '@/lib/timeAgo'
 import { MOTION } from '@/lib/motion'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { Layer } from '@/components/ui/layer'
 import { useModalA11y } from '@/hooks/useModalA11y'
 import { useAppNotifications } from '@/components/ui/notifications'
 import { useSchemaStore } from '@/store/schema'
@@ -73,8 +74,9 @@ export function ViewVersionsDrawer({ viewId, viewName, isOpen, onClose, canEdit 
 
   if (!isOpen) return null
 
+  // What opens from the drawer (exporting a version) stacks above its z-[71].
   return createPortal(
-    <>
+    <Layer value={71}>
       <Backdrop open onClick={onClose} zClassName="z-[70]" />
       <motion.aside
         ref={panelRef}
@@ -174,7 +176,7 @@ export function ViewVersionsDrawer({ viewId, viewName, isOpen, onClose, canEdit 
       {exporting !== null && (
         <ExportViewDialog views={[{ id: viewId, name: viewName }]} initialVersion={exporting} onClose={() => setExporting(null)} />
       )}
-    </>,
+    </Layer>,
     document.body,
   )
 }

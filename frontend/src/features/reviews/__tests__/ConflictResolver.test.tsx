@@ -5,10 +5,12 @@
  *   • field conflicts merge by side (default = your version; bulk "take all incoming");
  *   • a delete/modify conflict (you edited an entity main deleted) resolves to a real delete
  *     (null), NEVER {} — the empty-payload crash;
- *   • it scales: the entity list is virtualized.
+ *   • it scales: the entity list is virtualized;
+ *   • opened from a panel (the branch manager, 71) it stacks above it; on its own it stays at 70.
  */
 import { render, screen, fireEvent } from '@testing-library/react'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { Layer } from '@/components/ui/layer'
 import { ConflictResolver } from '../components/ConflictResolver'
 
 // jsdom has no layout, so @tanstack/react-virtual would render 0 rows. Give it a viewport + a
@@ -32,6 +34,18 @@ const seeds = {
 }
 
 describe('ConflictResolver', () => {
+  it('stays at 70 on its own, and opens above a panel it is asked from', () => {
+    const resolver = () => <ConflictResolver conflicts={conflicts} seeds={seeds} onCancel={vi.fn()} onResolve={vi.fn()} />
+    const { unmount } = render(resolver())
+    const dialog = () => screen.getByRole('dialog')
+    expect(dialog().style.zIndex).toBe('70')
+    expect((dialog().previousElementSibling as HTMLElement).style.zIndex).toBe('70') // its backdrop
+    unmount()
+    render(<Layer value={71}>{resolver()}</Layer>)
+    expect(Number(dialog().style.zIndex)).toBeGreaterThan(71)
+    expect((dialog().previousElementSibling as HTMLElement).style.zIndex).toBe(dialog().style.zIndex)
+  })
+
   it('does not let an interaction inside the modal reach a document outside-click listener', () => {
     const outside = vi.fn() // mimics BranchSwitcher's `document.addEventListener('mousedown', …)`
     const onCancel = vi.fn()

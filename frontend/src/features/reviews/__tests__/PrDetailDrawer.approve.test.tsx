@@ -4,12 +4,14 @@
  * loaded at, the changes are read again when a new head arrives, and a "draft moved on" refusal
  * reloads the review and records nothing. Who may give a verdict and merge is the server's word
  * (`viewerCan`): whoever opened a review approves it where the policy lets them, and a Merge they may
- * not make says why. Without that word, the draft's owner and author are not offered it.
+ * not make says why. Without that word, the draft's owner and author are not offered it. Opened from a
+ * data source's panel (61), the drawer and its backdrop stack above that panel.
  */
 import { act, render, renderHook, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { HeadMovedError } from '@/services/versioningApiService'
+import { Layer } from '@/components/ui/layer'
 
 const submitMutate = vi.fn()
 const refetchPr = vi.fn()
@@ -167,6 +169,23 @@ describe('a review given (useReviewActions.submitReview)', () => {
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['changeList', 'ws1', 'g1', { branchId: 'br_1' }] })
     expect(onMoved).toHaveBeenCalled()
     expect(notify).not.toHaveBeenCalled()
+  })
+})
+
+describe('PrDetailDrawer — stacking', () => {
+  const aside = () => document.body.querySelector('aside')!
+  const backdrop = () => aside().previousElementSibling as HTMLElement
+
+  it('on its own, sits at 60/61', () => {
+    render(drawer())
+    expect(backdrop().style.zIndex).toBe('60')
+    expect(aside().style.zIndex).toBe('61')
+  })
+
+  it('opened from a data source’s panel (61), it and its backdrop sit above the panel', () => {
+    render(<Layer value={61}>{drawer()}</Layer>)
+    expect(Number(backdrop().style.zIndex)).toBeGreaterThan(61)
+    expect(Number(aside().style.zIndex)).toBeGreaterThan(Number(backdrop().style.zIndex))
   })
 })
 

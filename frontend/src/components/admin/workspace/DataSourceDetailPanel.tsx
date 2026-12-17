@@ -18,6 +18,7 @@ import { NodeIdentityField, NodeIdentityBadge } from '@/components/dataSource/No
 import { cn } from '@/lib/utils'
 import { viewTypeLabel } from '@/lib/viewUtils'
 import { Backdrop } from '@/components/ui/Backdrop'
+import { Layer } from '@/components/ui/layer'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { SourceProfiling } from '@/components/ingestion/profiling/SourceProfiling'
@@ -804,7 +805,8 @@ export function DataSourceDetailPanel({
         </>
     )
 
-    return createPortal(content, document.body)
+    // What opens from the panel (its graph's settings drawer, a dialog) stacks above its z-[61].
+    return createPortal(<Layer value={61}>{content}</Layer>, document.body)
 }
 
 

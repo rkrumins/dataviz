@@ -7,7 +7,8 @@
  *     and asks the server for exactly that version;
  *   - on a draft, a restore hands the canvas the draft as it now reads, never the restored base;
  *   - a reader sees the history but no way to save or restore;
- *   - Escape closes the drawer, or only the restore question when that is open.
+ *   - Escape closes the drawer, or only the restore question when that is open;
+ *   - exporting a version opens its dialog above the drawer, not behind it.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -44,7 +45,12 @@ vi.mock('@/store/schema', () => ({
 vi.mock('@/store/branchStore', () => ({
   useBranchStore: Object.assign(() => undefined, { getState: () => branchState }),
 }))
+vi.mock('@/services/viewTransferApiService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/viewTransferApiService')>(),
+  previewExport: () => new Promise(() => {}),
+}))
 
+import { DEFAULT_FEATURES, useFeaturesStore } from '@/store/features'
 import { ViewVersionsDrawer } from '../ViewVersionsDrawer'
 
 function version(n: number, extra: Partial<ViewVersionSummary> = {}): ViewVersionSummary {
@@ -175,6 +181,22 @@ describe('ViewVersionsDrawer', () => {
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('exports a version in a dialog above the drawer, not behind it', async () => {
+    useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES, viewPortabilityEnabled: true, viewExportEnabled: true } })
+    try {
+      renderDrawer()
+      const drawer = await screen.findByRole('dialog', { name: 'Versions of Finance' })
+      expect(drawer).toHaveClass('z-[71]')
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Export' }))[0])
+      const exporting = screen.getByRole('heading', { name: /Export/ }).closest<HTMLElement>('[role="dialog"]')!
+      const layer = exporting.parentElement!                    // the dialog's fixed layer
+      expect(Number(layer.style.zIndex)).toBeGreaterThan(71)
+      expect((layer.previousElementSibling as HTMLElement).style.zIndex).toBe(layer.style.zIndex) // its backdrop
+    } finally {
+      useFeaturesStore.setState({ values: { ...DEFAULT_FEATURES } })
+    }
   })
 
   it('lets a reader read, and only read', async () => {

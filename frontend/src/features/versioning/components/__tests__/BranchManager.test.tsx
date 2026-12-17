@@ -6,7 +6,8 @@
  *   • the Archived tab lists merged and abandoned drafts;
  *   • Pull latest and Publish only on drafts the user can write; Settings and Archive only on drafts
  *     the user owns or maintains.
- * Child sub-flows (settings/publish/pull) are stubbed so the test stays focused on the manager.
+ * Child sub-flows (settings/publish/pull) are stubbed so the test stays focused on the manager; the
+ * pull stub says where the conflicts it may open stack (ConflictResolver, floor 70): above the panel.
  */
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -27,9 +28,12 @@ vi.mock('@/components/ui/notifications', () => ({ useAppNotifications: () => ({ 
 vi.mock('@/store/auth', () => ({
   useAuthStore: (sel: (s: unknown) => unknown) => sel({ user: { id: 'ana@acme.com' } }),
 }))
-vi.mock('../PullLatestButton', () => ({
-  PullLatestButton: ({ branchId }: { branchId: string }) => <span data-testid={`pull-${branchId}`} />,
-}))
+vi.mock('../PullLatestButton', async () => {
+  const { useLayer } = await import('@/components/ui/layer')
+  return {
+    PullLatestButton: ({ branchId }: { branchId: string }) => <span data-testid={`pull-${branchId}`} data-z={useLayer(70)} />,
+  }
+})
 vi.mock('../BranchSettingsModal', () => ({ BranchSettingsModal: () => null }))
 vi.mock('../CommitDialog', () => ({ CommitDialog: () => null }))
 vi.mock('../../hooks/useVersioning', () => ({
@@ -181,6 +185,12 @@ describe('BranchManager', () => {
     expect(screen.getAllByRole('button', { name: 'Archive this draft' })).toHaveLength(2)
     // Someone else's draft still opens, to look at.
     expect(screen.getAllByRole('button', { name: /^View$/ })).toHaveLength(2)
+  })
+
+  it('opens what a pull needs (its conflicts) above the panel, not behind it', () => {
+    branchesData = [draft({})]
+    renderManager()
+    expect(Number(screen.getByTestId('pull-br_1').dataset.z)).toBeGreaterThan(71)
   })
 
   it('offers an editor of a shared draft Pull latest and Publish, but not Settings or Archive', () => {

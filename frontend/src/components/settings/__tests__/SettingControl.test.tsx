@@ -44,7 +44,8 @@ describe('SettingControl', () => {
     it('choice: names what the scope may not choose', () => {
         setup('reads.mode', WORKSPACE_VALUES, 'workspace')
         expect(screen.queryByRole('radio', { name: 'Keep serving, switch when ready' })).not.toBeInTheDocument()
-        expect(screen.getByText('Not offered here: Keep serving, switch when ready.')).toBeInTheDocument()
+        expect(screen.getByText(/^Not offered here: Keep serving, switch when ready\./)).toHaveTextContent(
+            'Not offered here: Keep serving, switch when ready. It’s outside what the platform allows here; a system admin can allow it under Admin → Versioned graphs → Settings.')
     })
 
     it('bool: a switch that says On or Off', async () => {

@@ -18,6 +18,7 @@ import * as RadixDialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button, IconButton } from './Button'
+import { Layer, useLayer } from './layer'
 import { useReturnFocus } from './returnFocus'
 
 const WIDTH = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl' } as const
@@ -44,14 +45,18 @@ export function Dialog({
 }: DialogProps) {
     const hold = (e: Event) => { if (!dismissible) e.preventDefault() }
     const focus = useReturnFocus(initialFocus)
+    // Above whatever opened it (a drawer, a data source's panel), never below its own 60.
+    const z = useLayer(60)
     return (
         <RadixDialog.Root open={open} onOpenChange={(next) => { if (next || dismissible) onOpenChange(next) }}>
             <RadixDialog.Portal>
+                <Layer value={z}>
                 {/* The overlay centres the panel and scrolls when it is taller than the window, so the
                     panel needs no transform of its own and its zoom-in can't fight a translate. */}
                 <RadixDialog.Overlay
+                    style={{ zIndex: z }}
                     className={cn(
-                        'fixed inset-0 z-[60] grid place-items-center overflow-y-auto p-3 sm:p-6',
+                        'fixed inset-0 grid place-items-center overflow-y-auto p-3 sm:p-6',
                         'bg-black/50 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0 duration-150',
                     )}
                 >
@@ -94,6 +99,7 @@ export function Dialog({
                         )}
                     </RadixDialog.Content>
                 </RadixDialog.Overlay>
+                </Layer>
             </RadixDialog.Portal>
         </RadixDialog.Root>
     )
