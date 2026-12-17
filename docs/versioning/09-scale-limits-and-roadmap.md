@@ -733,6 +733,73 @@ What it costs, and what doesn't scale yet:
   rule membership and property catalog are the published graph's own, so the commits of an import
   still running into the draft never make them count again.
 
+### Opening a published graph of millions from Postgres
+
+A published graph is read from Postgres while FalkorDB holds no version of it to serve: its first
+load, a copy that holds only its empty first version, a reload after unloading, a wait for room, a
+move, and, under Always the latest, while FalkorDB is behind. Each such read used to compose the
+graph from every version of every entity: a page of one type took 6.2 s at 1,000,000 nodes and
+1,000,000 relationships. A graph of 5,000,000 entities never opened: its reads ran past the 15 s
+a statement may take (`GRAPHVER_READ_STATEMENT_TIMEOUT_MS`), and the canvas tried again without
+end.
+
+The published graph at its head is now read through its own head pointers, a page at a time, as a
+large draft is (`draft_heads.reader_of`):
+
+- **Each node head carries its version's name** (`entity_heads.display_name`), indexed by type and
+  name (`ix_heads_names`) and by lowercased name (`ix_heads_name_prefix`), in the order FalkorDB
+  sorts names (`COLLATE "C"`). A page of nodes in name order walks the first index once for each
+  type, each walk cut short at the page, then sorts the few rows they give.
+- **A search finds the names that start with the text**, whatever their case, through the second
+  index, and exact urns and qualified names.
+- **Relationships with no end to start from** are a walk of the primary key.
+- **The top level in name order** needs each contained node whose name sorts before the 20,000th
+  root checked. So the first 20,000 are found once a version in each web process, and its pages
+  are slices of them. The first page waits up to 5 s for them (`MAIN_ORDER_WAIT_SECS`), then comes
+  in id order, and the pages after it follow in id order. After a failure, they're looked for
+  again 5 minutes later.
+- **The heads of a graph made before this release are named in the background** by the
+  projection lane (`heads_identity.maintain`, a few minutes a pass). Until they are, its nodes come
+  in id order and a search finds exact matches only. A new graph's heads are named as they are
+  written.
+
+Measured with `bench_versioning.py run draft-read --route postgres` on the published graph of
+1,000,000 nodes and 1,000,000 relationships (500,000 at the top level), 4 CPUs (Postgres 16):
+
+| Read | Before | After |
+|---|--:|--:|
+| First view: the top level, the edges among it, their lineage roll-up | 7.66 s | 3.22 s |
+| The top level's first page | 0.26 s, not in name order | 2.80 s once a version, 0.03 s after |
+| A page of one type | 6.17 s | 0.02 s |
+| The edges among the top level | 4.03 s | 0.03 s |
+| Their lineage roll-up | 3.37 s | 0.39 s |
+| Resolve a urn | 1.60 s | 0.01 s |
+| Search | 3.02 s | under 0.01 s |
+
+What it costs:
+
+- **Writes:** a first import of 200,000 nodes and 200,000 relationships into an empty graph took
+  145.1 s with the two indexes, against 140.6 s before this change (two runs each, alternated, a
+  new database each), and 139.5 s with the name but without the indexes. That's 3 %, within the
+  runs' own spread of 7 to 8 s. Its publish took no longer: 78.6 s against 80.4 s.
+- **Disk:** the database was 173 MB larger after that import and publish: about 0.85 GB per
+  million nodes, the indexes holding an entry for each node head on main and on drafts. On the
+  graph of 1,000,000 nodes, after naming its heads: 355 MB and 345 MB.
+- **Naming an older graph's heads:** 246 s per million nodes here, once, in the background.
+- **The top level's name order:** 3.4 s at 1,000,000 nodes here, once a version in each web
+  process. It grows with the graph's contained nodes; past 5 s the first page comes in id order.
+
+What it doesn't do:
+
+- **The canvas's search panel still waits for FalkorDB.** It runs deep search, which only
+  FalkorDB answers, so while the graph is read from Postgres it says search isn't available until
+  the graph catches up, as before. The search above is the name search (`POST /graph/search`),
+  which the view-transfer entity picker and API clients use.
+- **A large draft still reads each name from its version row** ("Opening a draft of a million
+  changes" above), not from its heads: only the published graph's reads walk the new indexes.
+- **An earlier version, a fork's main, and reads with the heads' reads off**
+  (`GRAPHVER_HEADS_INDEX_READS=0`) still compose the graph from the version log.
+
 ### An import into a partition many graphs share
 
 Every versioned table is split into 64 partitions by graph, so in production each partition holds

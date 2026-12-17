@@ -124,6 +124,13 @@ class GraphORM(VersioningBase):
     # Where that sweep stopped, while it has not finished: the last head it passed, as the JSON
     # array [branch_id, entity_id], so a graph too large for one pass resumes there.
     heads_identity_cursor = Column(Text, nullable=True)
+    # When every node head of the graph carried its version's name (``EntityHeadORM.display_name``),
+    # so a read of current state pages nodes in name order, and finds them by how their name starts,
+    # through the heads' names indexes (``HEADS_NAMES_INDEXES``). Set and swept as
+    # ``heads_identity_at`` is. NULL: such reads go in id order, and find by exact urn or name only.
+    heads_names_at = Column(Text, nullable=True, default=_now)
+    # Where the names sweep stopped, as ``heads_identity_cursor``.
+    heads_names_cursor = Column(Text, nullable=True)
 
     __table_args__ = _plain(
         UniqueConstraint("data_source_id", name="uq_graphs_data_source"),
@@ -1138,6 +1145,19 @@ HEADS_IDENTITY_INDEXES = (
     ("ix_heads_target", ("graph_id", "branch_id", "target_entity_id"),
      "target_entity_id IS NOT NULL AND NOT is_tombstone"),
 )
+#: The head pointers' names indexes, as ``HEADS_IDENTITY_INDEXES``: a branch's live nodes in name
+#: order, by type (a page of one type, or of several merged, is a walk of one range each), and by
+#: lowercased name (a search for how names start is a range of it). ``C`` collation, as every read
+#: of current state orders names, so an ``ORDER BY … COLLATE "C"`` walks them; the entity id
+#: breaks ties. ``lower`` under the database's own collation, as the reads lowercase what they find.
+HEADS_NAMES_INDEXES = (
+    ("ix_heads_names", ("graph_id", "branch_id", "entity_type", 'display_name COLLATE "C"',
+                        'entity_id COLLATE "C"'),
+     "entity_kind = 'node' AND NOT is_tombstone"),
+    ("ix_heads_name_prefix", ("graph_id", "branch_id", '(lower(display_name)) COLLATE "C"',
+                              'entity_id COLLATE "C"'),
+     "entity_kind = 'node' AND NOT is_tombstone"),
+)
 #: The identity columns a head pointer carries, in the order the writers bind them.
 HEADS_IDENTITY_COLUMNS = ("urn", "qualified_name", "entity_type", "source_entity_id",
                           "target_entity_id", "edge_type")
@@ -1175,6 +1195,9 @@ class EntityHeadORM(VersioningBase):
     source_entity_id = Column(Text, nullable=True)        # edges
     target_entity_id = Column(Text, nullable=True)
     edge_type = Column(Text, nullable=True)
+    # A node's name as its version row holds it, '' where it has none (a delete's too); NULL for an
+    # edge, and for a head written before the column (until the names sweep, heads_identity.py).
+    display_name = Column(Text, nullable=True)
 
     __table_args__ = _partitioned(
         PrimaryKeyConstraint(
@@ -1182,6 +1205,8 @@ class EntityHeadORM(VersioningBase):
         ),
         Index("ix_heads_kind", "graph_id", "branch_id", "entity_kind"),
         *(Index(name, *cols, postgresql_where=text(where)) for name, cols, where in HEADS_IDENTITY_INDEXES),
+        *(Index(name, *(c if c.isidentifier() else text(c) for c in cols), postgresql_where=text(where))
+          for name, cols, where in HEADS_NAMES_INDEXES),
         CheckConstraint("entity_kind IN ('node','edge')", name="ck_heads_kind"),
     )
 
@@ -1397,7 +1422,11 @@ def _ensure_schema_upgrades(conn) -> None:
     # are built online by the projection lane's sweep (heads_identity.py), never here.
     _bounded_step(conn, "the heads' identity columns were not added",
                   lambda: ensure_heads_identity(conn), required=True, tries=10)
-    # The same revision. Not required: the heads are only written more slowly without it.
+    # 20261215_1000_gv_heads_names. The heads' names, as the identity columns above, and for the
+    # same reasons required with short tries; their indexes are built by the same sweep.
+    _bounded_step(conn, "the heads' names column was not added",
+                  lambda: ensure_heads_names(conn), required=True, tries=10)
+    # 20261205_1000_gv_heads_identity. Not required: the heads are only written more slowly without it.
     _bounded_step(conn, "the heads' fillfactor was not set", lambda: ensure_heads_fillfactor(conn))
     # 20261206_1000_gv_import_payloads. Required: this release stages every row with its ``raw``
     # NULL (its payload in import_row_payloads, which create_all made above). A window holds the
@@ -1768,6 +1797,66 @@ def ensure_heads_identity(conn) -> None:
                          "AND tgrelid = CAST(:t AS regclass)"),
                     {"t": f'"{_SCHEMA}"."entity_heads"'}).scalar() is None:
         conn.execute(text(_HEADS_IDENTITY_TRIGGER.format(schema=_SCHEMA)))
+
+
+#: Sets a head pointer's ``display_name`` from its version row, for a writer that didn't vouch for
+#: it (``graphver.heads_named``): a release from before the column. As ``_HEADS_IDENTITY_BODY``:
+#: every writer of this release sets it and vouches, so the ``WHEN`` keeps the trigger from running
+#: for them. A node's name is its row's, '' where the row has none or is missing; an edge's NULL.
+_HEADS_NAMES_BODY = """
+BEGIN
+    NEW.display_name := NULL;
+    IF NEW.entity_kind = 'node' THEN
+        NEW.display_name := coalesce((SELECT v.display_name FROM "{schema}".node_versions v
+                                       WHERE v.graph_id = NEW.graph_id AND v.id = NEW.head_version_id), '');
+    END IF;
+    RETURN NEW;
+END
+"""
+_HEADS_NAMES_FUNCTION = ('CREATE OR REPLACE FUNCTION "{schema}".gv_heads_names() RETURNS trigger '
+                         "LANGUAGE plpgsql AS $fn${body}$fn$")
+_HEADS_NAMES_TRIGGER = """
+CREATE TRIGGER trg_heads_names
+BEFORE INSERT OR UPDATE OF head_version_id ON "{schema}".entity_heads
+FOR EACH ROW
+WHEN (current_setting('graphver.heads_named', true) IS DISTINCT FROM 'on')
+EXECUTE FUNCTION "{schema}".gv_heads_names()
+"""
+
+
+def ensure_heads_names(conn) -> None:
+    """Add ``entity_heads.display_name``, ``graphs.heads_names_at`` and ``heads_names_cursor``, and
+    the trigger that sets the name for a writer that doesn't — as :func:`ensure_heads_identity`
+    does for the identity columns, and for the same reasons: a nullable column with no default
+    rewrites nothing, the graphs already there read NULL (to be swept, heads_identity.py) until the
+    stamp gets its default, and the trigger is created only where it is missing. The names indexes
+    are built online by the sweep, never here. ``conn`` is a synchronous connection."""
+    inspector = sa_inspect(conn)
+    if not inspector.has_table("entity_heads", schema=_SCHEMA):
+        return                            # create_schema_and_partitions builds it from the models
+    if "display_name" not in {c["name"] for c in inspector.get_columns("entity_heads", schema=_SCHEMA)}:
+        conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."entity_heads" ADD COLUMN IF NOT EXISTS display_name TEXT'))
+    if inspector.has_table("graphs", schema=_SCHEMA):
+        graph_cols = {c["name"]: c for c in inspector.get_columns("graphs", schema=_SCHEMA)}
+        stamp = graph_cols.get("heads_names_at")
+        if stamp is None:
+            conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."graphs" ADD COLUMN IF NOT EXISTS heads_names_at TEXT'))
+        if "heads_names_cursor" not in graph_cols:
+            conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."graphs" ADD COLUMN IF NOT EXISTS '
+                              "heads_names_cursor TEXT"))
+        if stamp is None or stamp.get("default") is None:
+            conn.execute(text(f'ALTER TABLE "{_SCHEMA}"."graphs" ALTER COLUMN heads_names_at '
+                              "SET DEFAULT (now()::text)"))
+    body = _HEADS_NAMES_BODY.format(schema=_SCHEMA)
+    current = conn.execute(text(
+        "SELECT p.prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = :s AND p.proname = 'gv_heads_names'"), {"s": _SCHEMA}).scalar()
+    if current != body:
+        conn.execute(text(_HEADS_NAMES_FUNCTION.format(schema=_SCHEMA, body=body)))
+    if conn.execute(text("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_heads_names' "
+                         "AND tgrelid = CAST(:t AS regclass)"),
+                    {"t": f'"{_SCHEMA}"."entity_heads"'}).scalar() is None:
+        conn.execute(text(_HEADS_NAMES_TRIGGER.format(schema=_SCHEMA)))
 
 
 def ensure_heads_fillfactor(conn) -> None:

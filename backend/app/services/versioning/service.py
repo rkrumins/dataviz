@@ -361,9 +361,10 @@ _HEAD_BATCH = 5000
 
 #: The arrays a batch of heads is written from: the pointer, then what its version says the entity
 #: is (``models.HEADS_IDENTITY_COLUMNS``: a node's urn, qualified name and type; an edge's ends and
-#: type), so the heads' identity indexes answer reads of current state (``heads_identity.py``).
+#: type), so the heads' identity indexes answer reads of current state (``heads_identity.py``), then
+#: a node's name (:func:`_head_name`), so its names indexes do.
 _HEAD_ARRAYS = ("eids", "vids", "hashes", "tombs", "kinds", "urns", "qnames", "etypes", "srcs", "tgts",
-                "rtypes")
+                "rtypes", "names")
 
 
 def _head_arrays():
@@ -373,17 +374,18 @@ def _head_arrays():
 _INTO_HEADS = (
     f"INSERT INTO {EntityHeadORM.__table__.fullname} (graph_id, branch_id, entity_id, entity_kind, "
     "head_version_id, content_hash, is_tombstone, updated_at, urn, qualified_name, entity_type, "
-    "source_entity_id, target_entity_id, edge_type) ")
+    "source_entity_id, target_entity_id, edge_type, display_name) ")
 _INSERT_HEADS = (
     _INTO_HEADS
     + "SELECT :graph_id, :branch_id, v.entity_id, v.kind, v.vid, v.hash, v.tomb, :now, v.urn, v.qname, "
-    "v.etype, v.src, v.tgt, v.rtype "
-    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes) "
-    "AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype) "
+    "v.etype, v.src, v.tgt, v.rtype, v.name "
+    "FROM unnest(:eids, :vids, :hashes, :tombs, :kinds, :urns, :qnames, :etypes, :srcs, :tgts, :rtypes, "
+    ":names) AS v(entity_id, vid, hash, tomb, kind, urn, qname, etype, src, tgt, rtype, name) "
     "ON CONFLICT (graph_id, branch_id, entity_id) ")
 _SET_IDENTITY = ("urn = EXCLUDED.urn, qualified_name = EXCLUDED.qualified_name, "
                  "entity_type = EXCLUDED.entity_type, source_entity_id = EXCLUDED.source_entity_id, "
-                 "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type")
+                 "target_entity_id = EXCLUDED.target_entity_id, edge_type = EXCLUDED.edge_type, "
+                 "display_name = EXCLUDED.display_name")
 _ADVANCE_TO_EXCLUDED = (
     "DO UPDATE SET head_version_id = EXCLUDED.head_version_id, "
     "content_hash = EXCLUDED.content_hash, is_tombstone = EXCLUDED.is_tombstone, "
@@ -405,9 +407,11 @@ _CAS_HEADS = text(
     f"OR ((:pres ->> EXCLUDED.entity_id) = :absent AND {EntityHeadORM.__tablename__}.content_hash "
     "= :empty) RETURNING entity_id",
 ).bindparams(*_head_arrays(), bindparam("pres", type_=JSONB))
-# Every head this transaction writes carries its identity, set by the statement that writes it:
-# ``trg_heads_identity`` need not read each one's version row (models.ensure_heads_identity).
-_VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true)")
+# Every head this transaction writes carries its identity and name, set by the statement that
+# writes it: ``trg_heads_identity`` and ``trg_heads_names`` need not read each one's version row
+# (models.ensure_heads_identity, ensure_heads_names).
+_VOUCH_HEADS = text("SELECT set_config('graphver.heads_vouched', 'on', true), "
+                    "set_config('graphver.heads_named', 'on', true)")
 
 
 #: The columns a commit's version rows go as, an array each (unnest), ``_HEAD_BATCH`` rows a
@@ -453,6 +457,15 @@ def _head_identity(kind: str, payload: Optional[Mapping]) -> Tuple[Optional[str]
     return p.get("urn"), p.get("qualifiedName"), p.get("entityType"), None, None, None
 
 
+def _head_name(kind: str, payload: Optional[Mapping]) -> Optional[str]:
+    """A head pointer's ``display_name`` (``_HEAD_ARRAYS``' last): a node's name as its version row
+    is written with it (``_NODE_DENORM``), '' where it has none — a delete's too; None for an edge."""
+    if kind == "edge":
+        return None
+    name = (payload or {}).get("displayName")
+    return name if isinstance(name, str) else ""
+
+
 def _live_heads_sql(model, kind: str, join: str = "") -> str:
     """``FROM … WHERE`` of a branch's live head versions of one kind: its head pointers joined to
     the version rows they name (and to ``join``), the tombstones left out."""
@@ -483,15 +496,17 @@ def _copy_versions_sql(model, columns: str) -> "TextClause":
     narrow squash; a fork's merge copies from the fork). Each copy keeps its row's own ``actor`` —
     who made that change, not who published it (the commit names the publisher); ``:actor`` only
     for a row that names nobody. In the same statement each copy's entity's head on the branch is
-    pointed at it, with the copy's hash and the identity a head carries (:func:`_head_identity`'s,
-    as the copy holds it) — :data:`_UPSERT_HEADS`, without the copies read out and sent back.
+    pointed at it, with the copy's hash and the identity and name a head carries
+    (:func:`_head_identity`'s and :func:`_head_name`'s, as the copy holds them) —
+    :data:`_UPSERT_HEADS`, without the copies read out and sent back.
     Returns how many heads it wrote: one a copy, so fewer than ``:src`` names only where a source
     row is missing."""
     table = model.__table__.fullname
     kind = "node" if model is NodeVersionORM else "edge"
-    identity = ("urn, qualified_name, entity_type, NULL::text, NULL::text, NULL::text" if kind == "node"
+    identity = ("urn, qualified_name, entity_type, NULL::text, NULL::text, NULL::text, "
+                "coalesce(display_name, '')" if kind == "node"
                 else "NULL::text, NULL::text, NULL::text, NULLIF(source_entity_id, ''), "
-                     "NULLIF(target_entity_id, ''), coalesce(edge_type, payload ->> 'edge_type')")
+                     "NULLIF(target_entity_id, ''), coalesce(edge_type, payload ->> 'edge_type'), NULL::text")
     return text(
         f"WITH copied AS (INSERT INTO {table} (graph_id, id, entity_id, commit_id, commit_seq, "
         f"branch_id, op, content_hash, prev_content_hash, payload, actor, change_reason, created_at, "
@@ -503,8 +518,8 @@ def _copy_versions_sql(model, columns: str) -> "TextClause":
         f"JOIN {table} AS s ON s.graph_id = :src_graph AND s.id = v.src "
         f"RETURNING entity_id, id, content_hash, {identity}), "
         f"headed AS ({_INTO_HEADS}SELECT :graph_id, :branch_id, c.entity_id, '{kind}', c.id, "
-        "c.content_hash, false, :now, c.urn, c.qname, c.etype, c.src, c.tgt, c.rtype "
-        "FROM copied AS c(entity_id, id, content_hash, urn, qname, etype, src, tgt, rtype) "
+        "c.content_hash, false, :now, c.urn, c.qname, c.etype, c.src, c.tgt, c.rtype, c.name "
+        "FROM copied AS c(entity_id, id, content_hash, urn, qname, etype, src, tgt, rtype, name) "
         f"ON CONFLICT (graph_id, branch_id, entity_id) {_ADVANCE_TO_EXCLUDED} RETURNING 1) "
         "SELECT count(*) FROM headed",
     ).bindparams(*(bindparam(name, type_=ARRAY(Text)) for name in ("src", "ids", "ops", "prevs")))
@@ -7528,20 +7543,23 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
-                # A draft's page, found through its head pointers: the values of that page only. Of
-                # some types, a slice of their order, found once a version of the draft.
+                # A draft's page, or main's, found through its head pointers: the values of that
+                # page only. A draft's of some types, a slice of their order, found once a version
+                # of the draft; main's are a walk of them in order. Main is searched as typed: by
+                # how names start, whatever their case, and exact urns and qualified names.
                 ids = None
-                if type_set is not None and urn_set is None and not q:
+                if not d.main and type_set is not None and urn_set is None and not q:
                     kept, complete = await self._draft_order(
                         d, ("type", tuple(sorted(type_set))),
                         lambda s2: draft_heads.node_page(s2, d, types=type_set, limit=draft_heads.KEPT + 1))
                     if complete or offset + limit <= len(kept):
                         ids = kept[offset:offset + limit]
                 if ids is None:
-                    ids = await draft_heads.node_page(s, d, types=type_set, urns=urn_set, q=q,
-                                                      offset=offset, limit=limit)
+                    ids = await draft_heads.node_page(
+                        s, d, types=type_set, urns=urn_set,
+                        q=(search_query or "").strip() if d.main else q, offset=offset, limit=limit)
                 vals = await self._current_values(s, graph_id, branch_id, ids)
                 page = [_graphnode_dict(eid, p.get("urn") or f"gv:{eid}", p)
                         for eid in ids if (p := vals.get(eid)) is not None]
@@ -7609,7 +7627,7 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
                 return await self._draft_edge_page(
                     s, d, source_urns=source_urns, target_urns=target_urns, any_urns=any_urns,
@@ -7817,10 +7835,11 @@ class GraphVersioningService:
             if branch_id is None:
                 branch_id = await self._main_branch_id(s, graph_id)
             main_id = await self._main_branch_id(s, graph_id)
-            d = await draft_heads.draft_of(s, graph_id, branch_id, main_id, as_of_seq)
+            d = await draft_heads.reader_of(s, graph_id, branch_id, main_id, as_of_seq)
             if d is not None:
                 return await self._draft_top_level(
-                    s, d, cset=cset, rset=rset, type_set=type_set, q=q, cursor=cursor, limit=limit,
+                    s, d, cset=cset, rset=rset, type_set=type_set,
+                    q=(search_query or "").strip() if d.main else q, cursor=cursor, limit=limit,
                     include_child_count=include_child_count)
             base_seq, overlay_seq = await self._branch_read_seqs(
                 s, graph_id, branch_id, main_id, as_of_seq)
@@ -7901,10 +7920,10 @@ class GraphVersioningService:
 
     async def _draft_heads(self, s, graph_id: str, branch_id: str,
                            as_of_seq: Optional[int]) -> Optional[draft_heads.Draft]:
-        """The draft ``branch_id`` when its head pointers answer its reads a page at a time
-        (:mod:`.draft_heads`); ``None``: the log answers them."""
-        return await draft_heads.draft_of(s, graph_id, branch_id,
-                                          await self._main_branch_id(s, graph_id), as_of_seq)
+        """The draft ``branch_id``, or main, when its head pointers answer its reads a page at a
+        time (:func:`draft_heads.reader_of`); ``None``: the log answers them."""
+        return await draft_heads.reader_of(s, graph_id, branch_id,
+                                           await self._main_branch_id(s, graph_id), as_of_seq)
 
     @staticmethod
     def _urns_of(values: Mapping[str, Optional[dict]]) -> Dict[str, str]:
@@ -7984,19 +8003,30 @@ class GraphVersioningService:
         then the values of that page only. Paged by (name, id), so a run of equal names is never
         cut short; a name alone, as the log's reader pages, is still read as a cursor. Unsearched, a
         slice of the top level's order, found once a version of the draft."""
-        rows = None
-        if not q:
+        rows, walk_from = None, cursor
+        if not q and (not d.main or (d.names and not (cursor or "").startswith(draft_heads.ID_CURSOR))):
             async def find(s2):
                 return [(n, e) for e, n in await draft_heads.top_level_page(
                     s2, d, cset=cset, types=type_set, limit=draft_heads.KEPT)]
-            kept, complete = await self._draft_order(
-                d, ("top", tuple(sorted(cset)), tuple(sorted(type_set)) if type_set is not None else None),
-                find)
-            at = draft_heads.page_after(kept, cursor)
-            if complete or at + limit + 1 <= len(kept):
-                rows = [(e, n) for n, e in kept[at:at + limit + 1]]
+            first = d.main and cursor is None
+            try:
+                kept, complete = await self._draft_order(
+                    d, ("top", tuple(sorted(cset)), tuple(sorted(type_set)) if type_set is not None else None),
+                    find, wait=draft_heads.MAIN_ORDER_WAIT_SECS if first else None,
+                    retry_failed_after=draft_heads.MAIN_ORDER_RETRY_SECS if d.main else 0.0)
+            except Exception:
+                if not first:
+                    raise
+                # Main's name order is still being found (at millions of nodes, a pass over them
+                # all), or finding it failed: its first page in id order rather than a wait, and
+                # the pages after it in id order too.
+                kept, complete, walk_from = None, False, draft_heads.ID_CURSOR
+            if kept is not None:
+                at = draft_heads.page_after(kept, cursor)
+                if complete or at + limit + 1 <= len(kept):
+                    rows = [(e, n) for n, e in kept[at:at + limit + 1]]
         if rows is None:
-            rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=cursor,
+            rows = await draft_heads.top_level_page(s, d, cset=cset, types=type_set, q=q, cursor=walk_from,
                                                     limit=limit)
         has_more = len(rows) > limit
         rows = rows[:limit]
@@ -8026,19 +8056,22 @@ class GraphVersioningService:
         }
 
     async def _draft_order(self, d: draft_heads.Draft, listing: tuple,
-                           find: Callable[[Any], Awaitable[list]]) -> Tuple[list, bool]:
+                           find: Callable[[Any], Awaitable[list]], *, wait: Optional[float] = None,
+                           retry_failed_after: float = 0.0) -> Tuple[list, bool]:
         """:data:`draft_heads.ORDERS`' rows of ``listing`` for this version of the draft, found on a
         session of their own whose statements run under the build limit, since every reader after
-        this one slices them. This reader waits ``CHANGE_LIST_ANSWER_SECS`` for them, then is told
-        to try again (:class:`GraphReadBusy`) while they are found."""
+        this one slices them. This reader waits ``wait`` (``CHANGE_LIST_ANSWER_SECS`` unless given)
+        for them, then is told to try again (:class:`GraphReadBusy`) while they are found, or while
+        a failed finding of them isn't tried again (``retry_failed_after``)."""
         async def build():
             async with self._session() as s:
                 await s.execute(_STATEMENT_TIMEOUT, {"ms": str(config.CHANGE_INDEX_BUILD_STATEMENT_TIMEOUT_MS)})
                 return await find(s)
         try:
-            return await draft_heads.ORDERS.get((d.graph_id, d.draft_id, d.head, d.base, *listing), build,
-                                                config.CHANGE_LIST_ANSWER_SECS)
-        except asyncio.TimeoutError:
+            return await draft_heads.ORDERS.get(
+                (d.graph_id, d.draft_id, d.head, d.base, d.names, *listing), build,
+                config.CHANGE_LIST_ANSWER_SECS if wait is None else wait, retry_failed_after)
+        except (asyncio.TimeoutError, draft_heads.OrderFailed):
             raise GraphReadBusy(retry_after=3) from None
 
     async def _containment_ancestors(
@@ -13956,7 +13989,7 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="node", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now,
+                                  is_tombstone=False, updated_at=now, display_name=_head_name("node", p),
                                   **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("node", p)))))
         edge_dicts: List[dict] = []
         for d in edge_deltas:
@@ -13971,7 +14004,7 @@ class GraphVersioningService:
             ))
             head_rows.append(dict(graph_id=graph_id, branch_id=branch_id, entity_id=d.entity_id,
                                   entity_kind="edge", head_version_id=vid, content_hash=d.content_hash,
-                                  is_tombstone=False, updated_at=now,
+                                  is_tombstone=False, updated_at=now, display_name=None,
                                   **dict(zip(HEADS_IDENTITY_COLUMNS, _head_identity("edge", p)))))
         # PostgreSQL caps bind parameters at 65535 PER statement. A multi-row INSERT
         # uses rows × columns params, so chunking purely by row count (e.g. 5000 rows ×
@@ -13982,7 +14015,7 @@ class GraphVersioningService:
         for batch in _chunks(edge_dicts, _rows_per_insert(edge_dicts)):
             await s.execute(pg_insert(EdgeVersionORM).values(batch))
         if head_rows:
-            await s.execute(_VOUCH_HEADS)         # every head below carries its identity
+            await s.execute(_VOUCH_HEADS)         # every head below carries its identity and name
         for batch in _chunks(head_rows, _rows_per_insert(head_rows)):
             stmt = pg_insert(EntityHeadORM).values(batch)
             await s.execute(stmt.on_conflict_do_update(
@@ -13992,6 +14025,7 @@ class GraphVersioningService:
                       "is_tombstone": stmt.excluded.is_tombstone,
                       "entity_kind": stmt.excluded.entity_kind,
                       "updated_at": stmt.excluded.updated_at,
+                      "display_name": stmt.excluded.display_name,
                       **{c: getattr(stmt.excluded, c) for c in HEADS_IDENTITY_COLUMNS}},
             ))
 
@@ -14077,7 +14111,8 @@ class GraphVersioningService:
             heads.append({"entity_id": d.entity_id, "entity_kind": kind, "head_version_id": vid,
                           "content_hash": d.content_hash, "is_tombstone": d.op == "delete",
                           "pre_image": d.prev_content_hash or _HASH_NONE,
-                          "identity": _head_identity(kind, d.payload)})
+                          "identity": _head_identity(kind, d.payload),
+                          "name": _head_name(kind, d.payload)})
         # The version rows, an array a column and a statement a batch (``_VERSION_ARRAYS``).
         for kind, rows in (("node", node_rows), ("edge", edge_rows)):
             for chunk in _chunks(rows, _HEAD_BATCH):
@@ -14117,7 +14152,8 @@ class GraphVersioningService:
             return {"eids": [h["entity_id"] for h in hs], "vids": [h["head_version_id"] for h in hs],
                     "hashes": [h["content_hash"] for h in hs], "tombs": [h["is_tombstone"] for h in hs],
                     "kinds": [h["entity_kind"] for h in hs],
-                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:])}}
+                    **{name: [i[n] for i in idents] for n, name in enumerate(_HEAD_ARRAYS[5:-1])},
+                    "names": [h["name"] for h in hs]}
         scalars = {"graph_id": graph_id, "branch_id": branch_id, "now": _now()}
         await s.execute(_VOUCH_HEADS)
         if not occ_guard:

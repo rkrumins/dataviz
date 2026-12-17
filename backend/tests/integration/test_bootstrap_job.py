@@ -53,6 +53,7 @@ from backend.app.services.versioning.models import (
     ProjectionStateORM,
 )
 from backend.app.services.versioning.service import ConcurrencyError, GraphVersioningService
+from backend.tests.integration.test_heads_names import _name_drift
 from sqlalchemy import func, select, text
 
 
@@ -434,6 +435,7 @@ async def _run() -> None:
     st = await svc.materialize_state(graph_id=gid, branch_id=(await _main(gid)))
     assert len(st["nodes"]) == 6 and len(st["edges"]) == 3
     assert st["nodes"]["urn:n0"]["entityType"] == "Table"
+    assert await _name_drift(gid) == [], "each node's head carries its version's name"
 
     report = (job.summary or {}).get("report") or {}
     assert all(c["ok"] for c in report["checks"]), report

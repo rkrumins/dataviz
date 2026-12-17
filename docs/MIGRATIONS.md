@@ -483,6 +483,31 @@ so a rollback can keep it. To drop it:
 synodic-upgrade downgrade --revision 20261206_1000_gv_import_payloads
 ```
 
+## The heads' names
+
+**`20261215_1000_gv_heads_names`** lets a published graph be read from Postgres a page at a time,
+in name order, while FalkorDB can't serve it. In its transaction, it adds:
+
+- `graphver.entity_heads.display_name`, nullable, so no row is rewritten;
+- `graphs.heads_names_at`, NULL for the graphs already there, and `graphs.heads_names_cursor`;
+- a trigger, `trg_heads_names`, that names a node head from its version row for any writer that
+  doesn't name it itself, such as a release from before it.
+
+It waits at most 5 s for a lock on `entity_heads`, which every commit writes: past that it gives
+up, to be run again. Then, outside its transaction, it builds two partial indexes online,
+`ix_heads_names` and `ix_heads_name_prefix` (each partition `CONCURRENTLY`, then attached), for up
+to two minutes. The versioning worker's projection lane builds what is left, and names the heads
+of the graphs already there, in the background: about 4 minutes per million nodes on 4 CPUs. Until
+a graph is named and both indexes are valid, its reads from Postgres list its nodes in id order and
+find them by exact urn or qualified name only.
+
+A release before it reads none of these, and the trigger names its writes, so a rollback can keep
+this revision. To drop it:
+
+```bash
+synodic-upgrade downgrade --revision 20261210_1000_gv_import_notices
+```
+
 ## Commands
 
 ```bash
