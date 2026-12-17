@@ -3674,8 +3674,9 @@ DEPLOYMENT: Tuple[DeploymentFact, ...] = (
     DeploymentFact("GRAPHVER_DRAFT_PG_MAIN_MAX", "Largest graph a big draft is read from the "
                    "database for", "drafts",
                    "Entities the published graph may hold for a draft past the most changes drawn "
-                   "over it to be read from the database; a draft of a larger graph is still drawn "
-                   "over the published graph.", "DRAFT_PG_MAIN_MAX", unit="entities"),
+                   "over it to be read from the database; 0, the default, for a graph of any size. "
+                   "A draft of a larger graph is drawn over the published graph.",
+                   "DRAFT_PG_MAIN_MAX", unit="entities"),
     DeploymentFact("IMPORT_COMMIT_WINDOW", "Rows per import step", "imports",
                    "Rows an import saves to its draft at a time; the early stop decides after the "
                    "first such step.", "IMPORT_COMMIT_WINDOW", unit="rows"),

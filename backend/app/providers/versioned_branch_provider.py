@@ -20,6 +20,8 @@ therefore read-only.
 """
 from __future__ import annotations
 
+import json
+import time
 from typing import Any, Dict, List, Optional
 
 from backend.app.providers import write_batch
@@ -46,11 +48,57 @@ _NO_DEEP_SEARCH = (
     "Search isn't available while the published graph is catching up — "
     "try again in a moment."
 )
+
+
+class SearchCatchingUp(NotImplementedError):
+    """Deep search refused because FalkorDB can't serve the published graph yet: a first load, a
+    copy still catching up, a move. Waiting fixes it, so the counts route answers 503 with
+    Retry-After (``graph._map_not_implemented``); every other route answers 501, as before."""
 #: The same, for a fork's ``main``, which no FalkorDB graph of its own backs.
 FORK_NO_DEEP_SEARCH = (
     "Search reads a graph's own published store, and a fork reads through its parent. "
     "Search the parent, or browse the fork's data in the canvas."
 )
+
+
+#: What a search answered by name says on its page (:meth:`VersionedBranchProvider._by_name`):
+#: product copy, as the 501's.
+POSTGRES_SEARCH_NOTE = (
+    "While this graph loads, search finds names that start with your text, and exact names. "
+    "Matches inside names, descriptions and properties come back once it has loaded."
+)
+#: A search answered by name pages on from its last row, ``[lowercased name, id, hits before]``.
+_BY_NAME_CURSOR = "~byname:"
+#: How many found nodes a search answered by name reads a request, at most: a view's bounds may
+#: leave few of them, and the next page reads on from where it stopped.
+_BY_NAME_READ = 5_000
+#: Up to this many nodes in a container a search is inside (or on screen), a search answered by
+#: name is searched among them, found a level at a time, rather than through every name: complete
+#: on one page, however few of the graph's names they are. Past it, every name is walked.
+_BY_NAME_AMONG = 5_000
+
+
+def _quick_search(query):
+    """The search box's own search — one text condition on a name, or on everything, perhaps inside
+    a container (``quickPredicate.ts``) — as ``(text, inside)``; ``None`` for anything else."""
+    from backend.common.models.search import (DescendantOfPredicate, GroupPredicate, SearchQuery,
+                                              TextPredicate)
+    if not isinstance(query, SearchQuery):
+        return None
+    pred = query.predicate
+    leaves = pred.children if isinstance(pred, GroupPredicate) and pred.op == "and" else [pred]
+    texts = [p for p in leaves if isinstance(p, TextPredicate)]
+    inside = [p for p in leaves if isinstance(p, DescendantOfPredicate)]
+    opts = query.options
+    if (len(texts) != 1 or len(inside) > 1 or len(texts) + len(inside) != len(leaves)
+            or opts.results not in ("hits", "both") or opts.sort != "relevance"
+            or opts.sort_property):
+        return None
+    text = texts[0]
+    if (text.target not in ("any", "name") or text.match not in ("substring", "prefix", "exact")
+            or text.case_sensitive or text.property_key or (inside and inside[0].refs)):
+        return None
+    return text, (inside[0] if inside else None)
 
 
 def _by_label(counts: Dict[Optional[str], int], untyped: str) -> Dict[str, int]:
@@ -550,12 +598,20 @@ class VersionedBranchProvider:
         so a commit to the draft from anywhere moves them. None for main's reader, as before."""
         return self._read_ns
 
-    # ---- deep search: on the published graph for a large draft, else nowhere ---- #
+    # ---- deep search: on the published graph for a large draft, else the search box's by name -- #
+    @property
+    def deep_searches(self) -> bool:
+        """Whether a search here runs in full: on the published graph a large draft is over
+        (``search_base``), while that one does. Else the search box's own search is answered by name
+        from this reader's heads (:meth:`_by_name`), and any other is refused."""
+        return (self._search_base is not None
+                and bool(getattr(self._search_base, "deep_searches", True)))
+
     @property
     def is_overlay(self) -> bool:
         """Read by ``AdvancedSearchService._build_scope_diagnostics``, as an overlay's: the results
         are the published graph's, not the draft's."""
-        return self._search_base is not None
+        return self.deep_searches
 
     @property
     def search_scope_note(self) -> str:
@@ -564,10 +620,18 @@ class VersionedBranchProvider:
 
     def _searched(self):
         """What deep search runs on: the published graph, for a draft read here because it is too
-        large to overlay; else nothing (``NotImplementedError``, which the route answers 501)."""
-        if self._search_base is None:
-            raise NotImplementedError(self._deep_search_gap)
+        large to overlay, while it searches in full; else nothing (:meth:`_refusal`)."""
+        if not self.deep_searches:
+            raise self._refusal()
         return self._search_base
+
+    def _refusal(self) -> NotImplementedError:
+        """Why deep search can't run here, as the route answers it: :class:`SearchCatchingUp` while
+        FalkorDB can't serve the published graph yet, which waiting fixes; a plain refusal for a
+        fork's main (``FORK_NO_DEEP_SEARCH``), which it doesn't."""
+        if self._deep_search_gap == _NO_DEEP_SEARCH:
+            return SearchCatchingUp(self._deep_search_gap)
+        return NotImplementedError(self._deep_search_gap)
 
     def _published(self, context):
         """``context`` keyed by the published graph's version, not the draft's, as an overlay's
@@ -581,6 +645,8 @@ class VersionedBranchProvider:
                                                                     self._search_base))
 
     def _get_containment_edge_types(self):
+        if not self.deep_searches:
+            return list(self._containment_types)    # what a search answered by name climbs
         return self._searched()._get_containment_edge_types()
 
     def _get_lineage_edge_types(self):
@@ -588,11 +654,12 @@ class VersionedBranchProvider:
 
     @property
     def supports_search_sessions(self) -> bool:
-        return bool(getattr(self._search_base, "supports_search_sessions", False))
+        return self.deep_searches and bool(getattr(self._search_base, "supports_search_sessions",
+                                                   False))
 
     @property
     def supports_member_scope(self) -> bool:
-        return bool(getattr(self._search_base, "supports_member_scope", False))
+        return self.deep_searches and bool(getattr(self._search_base, "supports_member_scope", False))
 
     async def deep_search(self, query, *, deadline_ms=None):
         """Advanced search has no implementation over composed branch state.
@@ -606,8 +673,106 @@ class VersionedBranchProvider:
 
         Only reached while the projection lags a commit — a fresh main,
         and every draft overlaid on one, searches FalkorDB directly — or for a draft too large to
-        overlay, which searches the published graph as an overlaid draft does."""
+        overlay, which searches the published graph as an overlaid draft does, while FalkorDB
+        serves that. Meanwhile the search box's own search is answered by name (:meth:`_by_name`)."""
+        if not self.deep_searches:
+            return await self._by_name(query)
         return await self._searched().deep_search(query, deadline_ms=deadline_ms)
+
+    async def _by_name(self, query):
+        """The search box's own search (:func:`_quick_search`), answered from this reader's heads by
+        name: names that start with the text (that are it, for "is exactly"), whatever their case,
+        and, looking in everything, exact urns and qualified names — of the view's types, under its
+        roots, inside the container it is inside, among the urns on screen, as the compiler bounds
+        a search (each container itself included, within its depth). A page at a time, in
+        (lowercased name, id) order, each hit with the containers above it, root first; its count a
+        floor, the hits so far, and :data:`POSTGRES_SEARCH_NOTE` on it. Anything else, and a reader
+        whose heads can't answer it (a fork, an as-of read, names not on the heads yet), is refused:
+        ``NotImplementedError``, the 501."""
+        from backend.app.providers.falkordb_provider import _sanitize_label
+        from backend.common.models.search import (AncestorRef, ScopeDiagnostics, SearchHit,
+                                                  SearchResultPage)
+        quick = _quick_search(query)
+        cursor = query.options.cursor if quick else None
+        if quick is None or (cursor and not cursor.startswith(_BY_NAME_CURSOR)):
+            raise self._refusal()
+        text, inside = quick
+        started = time.monotonic()
+        last, before = None, 0
+        if cursor:
+            name, eid, before = json.loads(cursor[len(_BY_NAME_CURSOR):])
+            last = (eid, name)
+        scope = query.scope
+        depth = int(scope.max_depth or 12)
+        types = ({_sanitize_label(t).lower() for t in scope.entity_types}
+                 if scope.entity_types else None)
+        visible = (set(scope.visible_urns)
+                   if scope.scope_mode == "visible" and scope.visible_urns else None)
+        bounds = ([(set(scope.root_urns), depth)]
+                  if scope.scope_mode == "view" and scope.root_urns else [])
+        if inside is not None:
+            bounds.append((set(inside.urns), int(inside.max_depth or depth)))
+        # The few nodes it can be searched among: those on screen, else those of a bound with few
+        # below it (the others then checked above each hit); else every name is walked.
+        among, rest = None, bounds
+        for i, (urns, most) in enumerate([(visible, 0)] if visible is not None else bounds):
+            among = await self._read.subtree_ids(
+                graph_id=self._gid, branch_id=self._branch, roots=sorted(urns), depth=most,
+                most=_BY_NAME_AMONG, containment_edge_types=self._containment_types,
+                as_of_seq=self._as_of)
+            if among is not None:
+                rest = bounds if visible is not None else bounds[:i] + bounds[i + 1:]
+                break
+        size = query.options.page_size
+        hits: List[GraphNode] = []
+        chains: Dict[str, List[str]] = {}
+        read, done = 0, False
+        while len(hits) < size and not done and read < _BY_NAME_READ:
+            want = min(_BY_NAME_READ - read, max(2 * (size - len(hits)), 100))
+            rows = await self._read.name_search_page(
+                graph_id=self._gid, branch_id=self._branch, q=text.value,
+                exact=text.match == "exact", ids=text.target == "any", after=last, limit=want,
+                containment_edge_types=self._containment_types, as_of_seq=self._as_of, among=among)
+            if rows is None:
+                raise self._refusal()
+            read += len(rows)
+            done = len(rows) < want
+            typed = [n for _eid, _nm, n in rows if n is not None
+                     and (types is None or _sanitize_label(n["entityType"]).lower() in types)
+                     and (visible is None or n["urn"] in visible)]
+            if rest:
+                chains.update(await self.get_ancestor_chains([n["urn"] for n in typed]))
+            kept = {n["urn"] for n in typed
+                    if all(n["urn"] in urns or not urns.isdisjoint(chains.get(n["urn"], [])[:most])
+                           for urns, most in rest)}
+            for i, (eid, nm, n) in enumerate(rows):
+                last = (eid, nm)
+                if n is not None and n["urn"] in kept:
+                    hits.append(GraphNode(**n))
+                    if len(hits) == size:
+                        done = done and i == len(rows) - 1
+                        break
+        named: Dict[str, GraphNode] = {}
+        if query.options.include_ancestor_path:
+            chains.update(await self.get_ancestor_chains(
+                [n.urn for n in hits if n.urn not in chains]))
+            above = {u for n in hits for u in chains.get(n.urn, [])}
+            if above:
+                named = {n.urn: n for n in await self.get_nodes(NodeQuery(
+                    urns=sorted(above), limit=len(above), include_child_count=False))}
+        page = [SearchHit(node=n, ancestor_path=(
+            [AncestorRef(urn=u, display_name=named[u].display_name or "",
+                         entity_type=named[u].entity_type or "")
+             for u in reversed(chains.get(n.urn, [])) if u in named]
+            if query.options.include_ancestor_path else None)) for n in hits]
+        return SearchResultPage(
+            hits=page, aggregates=None, truncated=False, deadline_exceeded=False, cache_hit=False,
+            status="complete", count_status="lowerBound", candidate_count=before + len(hits),
+            total_count=None, elapsed_ms=int((time.monotonic() - started) * 1000),
+            cursor=None if done or last is None else _BY_NAME_CURSOR + json.dumps(
+                [last[1], last[0], before + len(hits)]),
+            scope_diagnostics=ScopeDiagnostics(effective_max_depth=depth,
+                                               notes=[POSTGRES_SEARCH_NOTE]))
 
     async def deep_search_explain(self, query):
         """Compile-only path — same gap as :meth:`deep_search`."""

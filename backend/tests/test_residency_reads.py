@@ -219,6 +219,95 @@ async def test_node_degrees_on_a_graph_out_of_falkordb_is_a_503(asked, monkeypat
     assert _loads(asked) == ["g"]
 
 
+# ── counts while FalkorDB catches up ─────────────────────────────────────────────────────────────
+class _Counting:
+    """The counts route's service, counting on ``provider`` as AdvancedSearchService does."""
+
+    def __init__(self, provider):
+        self.provider = provider
+
+    async def counts(self, body, *, run_context):
+        return await self.provider.deep_search_count(None, context=None)
+
+
+async def _counts(monkeypatch, provider) -> G.HTTPException:
+    """What ``POST /search/counts`` on ``provider`` answers with."""
+    async def no_version(engine):
+        return None
+
+    monkeypatch.setattr(G, "_rule_service", lambda *args: _Counting(provider))
+    monkeypatch.setattr(G, "_search_data_version", no_version)
+    monkeypatch.setattr(G, "_statement_admission", lambda engine: None)
+    with pytest.raises(G.HTTPException) as caught:
+        await G.search_counts(SimpleNamespace(), SimpleNamespace(headers={}), ws_id=None,
+                              dataSourceId=None, branchId=None,
+                              engine=SimpleNamespace(provider=provider), session=None,
+                              can_read_view=None)
+    return caught.value
+
+
+async def test_counts_of_a_graph_catching_up_ask_again_rather_than_turn_off(asked, monkeypatch):
+    """While FalkorDB catches up on a published graph, its reader in Postgres can't count. The
+    counts answered 501, and the panel turned the view's counts off until the page was reloaded —
+    the recipe gallery's, the type chips', the sentence builder's — though FalkorDB caught up
+    minutes later. They answer 503 with Retry-After, which the panel waits out and asks again: on
+    the published graph, on a large draft read from Postgres over it, and on a draft overlaid on
+    it."""
+    from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
+    from backend.app.providers.versioned_branch_provider import (_NO_DEEP_SEARCH,
+                                                                 VersionedBranchProvider)
+    main = VersionedBranchProvider(None, graph_id="g", branch_id="main")
+    large = VersionedBranchProvider(None, graph_id="g", branch_id="br_d", search_base=main)
+    overlaid = DraftOverlayProvider(main, svc=None, graph_id="g", branch_id="br_d")
+    for provider in (main, large, overlaid):
+        exc = await _counts(monkeypatch, provider)
+        assert exc.status_code == 503 and exc.headers == {"Retry-After": "15"}
+        assert exc.detail == {"type": "graph_catching_up", "retryAfter": 15,
+                              "message": _NO_DEEP_SEARCH}
+    assert asked == []      # FalkorDB holds the graph: nothing to load
+
+
+async def test_counts_that_waiting_will_not_bring_are_refused_as_before(asked, monkeypatch):
+    """A fork read from Postgres counts on its parent, and a provider without deep search never
+    counts: 501, as before."""
+    from backend.app.providers.versioned_branch_provider import (FORK_NO_DEEP_SEARCH,
+                                                                 VersionedBranchProvider)
+    fork = VersionedBranchProvider(None, graph_id="f", branch_id="main",
+                                   deep_search_gap=FORK_NO_DEEP_SEARCH)
+    exc = await _counts(monkeypatch, fork)
+    assert exc.status_code == 501 and exc.detail == FORK_NO_DEEP_SEARCH
+
+    class _NoRules:
+        async def deep_search_count(self, query, *, context, advance=True):
+            raise NotImplementedError()
+
+    exc = await _counts(monkeypatch, _NoRules())
+    assert exc.status_code == 501 and "_NoRules" in exc.detail
+
+
+async def test_counts_of_a_graph_out_of_falkordb_still_ask_for_its_load(asked, monkeypatch):
+    from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
+    residency.READING.set(residency.Reading(graph_id="g", state="evicted", retry_after=45))
+    exc = await _counts(monkeypatch, VersionedBranchProvider(None, graph_id="g", branch_id="main"))
+    assert exc.status_code == 503 and exc.headers == {"Retry-After": "45"}
+    assert exc.detail["type"] == "graph_loading"
+    await asyncio.sleep(0)
+    assert _loads(asked) == ["g"]
+
+
+async def test_other_reads_of_a_graph_catching_up_are_refused_as_before(asked):
+    """Only counts wait: a search, the property catalog, rule membership and the rest keep their
+    501 and its message, which the panel shows (the search box's own search is answered by name
+    from Postgres meanwhile)."""
+    from backend.app.providers.versioned_branch_provider import (_NO_DEEP_SEARCH,
+                                                                 VersionedBranchProvider)
+    provider = VersionedBranchProvider(None, graph_id="g", branch_id="main")
+    with pytest.raises(NotImplementedError) as refused:
+        await provider.deep_search_count(None, context=None)
+    exc = G._map_not_implemented(SimpleNamespace(provider=provider), refused.value)
+    assert exc.status_code == 501 and exc.detail == _NO_DEEP_SEARCH
+
+
 # ── who else reads a key ─────────────────────────────────────────────────────────────────────────
 async def test_the_keys_other_readers_hold_are_found_in_two_reads(monkeypatch):
     """A key another live data source reads (by name, or as its dedicated key) through the same

@@ -26,7 +26,7 @@ from backend.app.services.versioning.projection import FalkorProjector
 from backend.app.services.versioning.service import GraphVersioningService
 from backend.tests.integration.test_versioning_projection import FakeFalkor
 from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
-from backend.app.providers.draft_overlay_provider import DRAFT_SEARCH_NOTE, DraftOverlayProvider
+from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
 from backend.app.providers.versioned_write_provider import VersionedWriteProvider
 from backend.app.db.repositories import data_source_repo
 from backend.app.services.context_engine import ContextEngine
@@ -237,8 +237,10 @@ async def _run_large() -> None:
         assert (await svc.branch_freshness(graph_id=gid, branch_id=small))["reads_from"] == "overlay"
         assert (await svc.branch_freshness(graph_id=gid, branch_id=main))["reads_from"] is None
 
-        # Four: read from Postgres a page at a time, its patch set never built; its search runs on
-        # main's reader, and says so.
+        # Four: read from Postgres a page at a time, its patch set never built. Its search would run
+        # on the published graph, as an overlaid draft's does; main's reader here can't search, so
+        # the search box's search is answered from the draft's own heads by name instead
+        # (test_search_postgres_names.py), and no note says its results are the published graph's.
         GraphVersioningService.branch_overlay_delta = _never
         e = await _for_workspace(ds, large)
         assert isinstance(e.provider, VersionedBranchProvider)
@@ -246,7 +248,7 @@ async def _run_large() -> None:
         assert (await svc.branch_freshness(graph_id=gid, branch_id=large))["reads_from"] == "postgres"
         assert isinstance(e.provider._search_base, VersionedBranchProvider)
         assert e.provider._search_base._branch == main
-        assert e.provider.is_overlay and e.provider.search_scope_note == DRAFT_SEARCH_NOTE
+        assert not e.provider.deep_searches and not e.provider.is_overlay
         top = await e.provider.get_top_level_or_orphan_nodes(limit=10)
         assert {n.urn for n in top.nodes} == {"N1", "C", "D", "E", "F"}
         # Its cached answers are keyed by its version: a commit to it, from anywhere, moves them.

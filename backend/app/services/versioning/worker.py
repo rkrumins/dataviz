@@ -467,9 +467,10 @@ class ProjectionWorker:
                 pass
 
     async def _heads_identity_loop(self) -> None:
-        """Upkeep of the heads' identity (heads_identity.py): build its indexes online and backfill
-        the graphs made before its columns, a few minutes a pass, until both are done — then a look
-        an hour, which finds nothing to do. Until a graph is done its reads search the version log."""
+        """Upkeep of the heads' identity and names (heads_identity.py): build their indexes online
+        and backfill the graphs made before their columns, a few minutes a pass, until all is done —
+        then a look an hour, which finds nothing to do. Until a graph is done its reads search the
+        version log (identity), or page it in id order (names)."""
         from . import heads_identity
 
         while not self._stop.is_set():
@@ -478,7 +479,7 @@ class ProjectionWorker:
                 out = await heads_identity.maintain(budget_secs=240)
                 if out.get("skipped") is None and not (out.get("indexes") and not out.get("pending")):
                     wait = 30.0
-                elif out.get("graphs"):
+                elif out.get("graphs") or out.get("named"):
                     logger.info("heads identity: %s", out)
             except Exception:
                 logger.exception("heads identity upkeep failed")

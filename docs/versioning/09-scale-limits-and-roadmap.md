@@ -691,8 +691,8 @@ Every read of a draft used to go through the overlay, which first builds all of 
 changes in each web process. A draft past `GRAPHVER_DRAFT_OVERLAY_MAX` (200,000 changes, counting
 what was published since it was made) is now read from Postgres a page at a time
 (`draft_heads.py`): each read finds its page through the draft's head pointers and main's, then
-loads the values of that page only. Only while main holds at most `GRAPHVER_DRAFT_PG_MAIN_MAX`
-(1,000,000 entities) — see the limits below.
+loads the values of that page only, whatever the published graph's size ("Searching while a graph
+is read from Postgres, and drafts of any size" below).
 
 Measured with `bench_versioning.py run draft-read` on 4 CPUs (Postgres 16), one process reading
 through bounded sessions as the canvas's reads do, on four drafts:
@@ -720,18 +720,190 @@ on each read, and every edge of each node a walk passed.
 
 What it costs, and what doesn't scale yet:
 
-- **Three reads go through the whole draft, and main's nodes too:** the top level, a list of a
-  type and simple search. The others are a page through an index. D's top level sorts the draft's
-  250,000 top-level nodes by name and checks each of main's 500,000 for one the draft didn't write:
-  11.7 s with a cold cache, 4.6 s with a warm one. A draft of a published graph past
-  `GRAPHVER_DRAFT_PG_MAIN_MAX` is therefore still overlaid, as before, at any size. Reading main's
-  part of those three from FalkorDB, as the overlay does, would lift that limit.
+- **Three reads went through the whole draft, and main's nodes too:** the top level, a list of a
+  type and simple search. D's top level sorted the draft's 250,000 top-level nodes by name and
+  checked each of main's 500,000 for one the draft didn't write: 11.7 s with a cold cache, 4.6 s
+  with a warm one. So a draft of a published graph past `GRAPHVER_DRAFT_PG_MAIN_MAX` was still
+  overlaid at any size. Those three now walk the heads' name indexes a page at a time, and that
+  limit is off by default (below).
 - **C's first view is 7.8 s:** its roll-up descends the root's 167,000 children to the 20,000 it is
   capped at, says it was cut short, and reads their lineage 200 nodes at a time: 101 statements,
   6.1 s.
-- **Deep search runs on the published graph**, said so, as an overlaid draft's does. Its counts,
-  rule membership and property catalog are the published graph's own, so the commits of an import
-  still running into the draft never make them count again.
+- **Deep search runs on the published graph** while FalkorDB serves it, said so, as an overlaid
+  draft's does; while it can't, the search box's search is answered from the draft's names (below).
+  Its counts, rule membership and property catalog are the published graph's own, so the commits
+  of an import still running into the draft never make them count again.
+
+### Opening a published graph of millions from Postgres
+
+A published graph is read from Postgres while FalkorDB holds no version of it to serve: its first
+load, a copy that holds only its empty first version, a reload after unloading, a wait for room, a
+move, and, under Always the latest, while FalkorDB is behind. Each such read used to compose the
+graph from every version of every entity: a page of one type took 6.2 s at 1,000,000 nodes and
+1,000,000 relationships. A graph of 5,000,000 entities never opened: its reads ran past the 15 s
+a statement may take (`GRAPHVER_READ_STATEMENT_TIMEOUT_MS`), and the canvas tried again without
+end.
+
+The published graph at its head is now read through its own head pointers, a page at a time, as a
+large draft is (`draft_heads.reader_of`):
+
+- **Each node head carries its version's name** (`entity_heads.display_name`), indexed by type and
+  name (`ix_heads_names`) and by lowercased name (`ix_heads_name_prefix`), in the order FalkorDB
+  sorts names (`COLLATE "C"`). A page of nodes in name order walks the first index once for each
+  type, each walk cut short at the page, then sorts the few rows they give.
+- **A search finds the names that start with the text**, whatever their case, through the second
+  index, and exact urns and qualified names.
+- **Relationships with no end to start from** are a walk of the primary key.
+- **The top level in name order** needs each contained node whose name sorts before the 20,000th
+  root checked. So the first 20,000 are found once a version in each web process, and its pages
+  are slices of them. The first page waits up to 5 s for them (`ORDER_WAIT_SECS`), then comes
+  in id order, and the pages after it follow in id order. After a failure, they're looked for
+  again 5 minutes later.
+- **The heads of a graph made before this release are named in the background** by the
+  projection lane (`heads_identity.maintain`, a few minutes a pass). Until they are, its nodes come
+  in id order and a search finds exact matches only. A new graph's heads are named as they are
+  written.
+
+Measured with `bench_versioning.py run draft-read --route postgres` on the published graph of
+1,000,000 nodes and 1,000,000 relationships (500,000 at the top level), 4 CPUs (Postgres 16):
+
+| Read | Before | After |
+|---|--:|--:|
+| First view: the top level, the edges among it, their lineage roll-up | 7.66 s | 3.22 s |
+| The top level's first page | 0.26 s, not in name order | 2.80 s once a version, 0.03 s after |
+| A page of one type | 6.17 s | 0.02 s |
+| The edges among the top level | 4.03 s | 0.03 s |
+| Their lineage roll-up | 3.37 s | 0.39 s |
+| Resolve a urn | 1.60 s | 0.01 s |
+| Search | 3.02 s | under 0.01 s |
+
+What it costs:
+
+- **Writes:** a first import of 200,000 nodes and 200,000 relationships into an empty graph took
+  145.1 s with the two indexes, against 140.6 s before this change (two runs each, alternated, a
+  new database each), and 139.5 s with the name but without the indexes. That's 3 %, within the
+  runs' own spread of 7 to 8 s. Its publish took no longer: 78.6 s against 80.4 s.
+- **Disk:** the database was 173 MB larger after that import and publish: about 0.85 GB per
+  million nodes, the indexes holding an entry for each node head on main and on drafts. On the
+  graph of 1,000,000 nodes, after naming its heads: 355 MB and 345 MB.
+- **Naming an older graph's heads:** 246 s per million nodes here, once, in the background.
+- **The top level's name order:** 3.4 s at 1,000,000 nodes here, once a version in each web
+  process. It grows with the graph's contained nodes; past 5 s the first page comes in id order.
+
+What it doesn't do:
+
+- **The canvas's search panel answers only its search box's search,** by name ("Searching while
+  a graph is read from Postgres" below). Searches of properties, descriptions, tags and
+  relationships wait for FalkorDB, as before. So do counts, which now come back by themselves
+  once it has.
+- **An earlier version, a fork's main, and reads with the heads' reads off**
+  (`GRAPHVER_HEADS_INDEX_READS=0`) still compose the graph from the version log.
+
+### Searching while a graph is read from Postgres, and drafts of any size
+
+Two gaps were left while a graph is read from Postgres:
+
+- **The canvas's search panel said search wasn't available** until FalkorDB caught up, an hour
+  for a graph of millions. It runs deep search, which only FalkorDB answers.
+- **A draft past `GRAPHVER_DRAFT_OVERLAY_MAX` of a published graph over
+  `GRAPHVER_DRAFT_PG_MAIN_MAX` (1,000,000 entities) was overlaid:** each web process built all of
+  its changes before its first read, 41 s and 1.4 GB per process for 500,000 changes to a graph of
+  2,000,000 (below). Its reads from Postgres went through its version rows for each name, which
+  grows with main.
+
+**The search box's search is answered by name** (`VersionedBranchProvider._by_name`). That is one
+text condition on a name or on everything, perhaps inside a container (the panel's
+`quickPredicate.ts`). It's answered from the heads:
+
+- **What it finds:** names that start with the text, whatever their case ("is exactly": names that
+  are the text), and, looking in everything, exact urns and qualified names.
+- **Kept to the view,** as the compiler keeps a search: its types, under its roots within its
+  depth, inside the container searched in within that one's depth (each container itself
+  included), and among the urns on screen.
+- **Among a few nodes when it can.** When the urns on screen, or the nodes in the container
+  searched in (or under the view's roots), number at most 5,000 (`_BY_NAME_AMONG`), only those
+  are searched: they're found a level at a time down their containment relationships
+  (`draft_heads.subtree`), and the page is complete. Otherwise every name is walked in order, each
+  hit kept when a container above it is in bounds (the containers above a batch of hits are found
+  a level at a time, as an expand finds a node's parent), at most 5,000 names a request
+  (`_BY_NAME_READ`). A page can then come back short, with a cursor to go on.
+- **A page at a time** in (lowercased name, id) order, each hit with the containers above it, root
+  first. Its count is a floor, the hits so far, so the panel asks for no counts.
+- **With a note:** "While this graph loads, search finds names that start with your text, and
+  exact names. Matches inside names, descriptions and properties come back once it has loaded."
+- **Anything else answers 501, as before:** "Search isn't available while the published graph is
+  catching up". So does a fork's main, an earlier version, and a graph whose heads aren't named
+  yet.
+- **Counts answer 503 while FalkorDB catches up** (`graph_catching_up`, `Retry-After: 15`;
+  `SearchCatchingUp`), for main, a large draft and an overlaid draft alike. The panel asks again,
+  backing off to 15 s, for up to 3 minutes, so counts come back by themselves once FalkorDB has
+  caught up. A 501 turned them off for that view until the page was reloaded. A fork's main still
+  answers 501, since waiting doesn't help it, and a graph out of FalkorDB answers
+  `graph_loading`, as before.
+
+**A large draft searches the published graph while FalkorDB serves it,** as an overlaid draft
+does, with the note that its own changes aren't searched. While FalkorDB can't, the draft is
+searched by name as above, through its own heads over main's, so its new and renamed entities are
+found.
+
+**A draft reads its names from its heads** (`draft_heads._page`). A draft at its head is a stack of
+layers: its own heads over main's. A read walks each layer's name index, each walk cut at the
+page. It drops a main row the draft has its own head for (one probe of the draft's primary key a
+row), then merges the layers in name order, and a page left short walks on. If main moved on since
+the draft branched, what main changed since is read as it stood at the branch point, from its
+history, as one more layer. Main read on its own is the same reader with one layer.
+
+**A large draft's simple search finds what the published graph's does** when read from Postgres:
+names that start with the text, whatever their case, and exact urns and qualified names
+(`POST /graph/search`, which the view-transfer entity picker and API clients use). Names that only
+contain the text are no longer found in it, even while FalkorDB serves the published graph. Before,
+a draft read from Postgres found them by scanning every name (14 s on the draft below), and an
+overlaid one through the published graph's search.
+
+**No limit on the published graph's size by default.** `GRAPHVER_DRAFT_PG_MAIN_MAX` is now `0`,
+no limit: every draft past `GRAPHVER_DRAFT_OVERLAY_MAX` is read from Postgres a page at a time,
+whatever the graph's size. A graph whose heads aren't named yet keeps the old limit, 1,000,000
+entities, until they are. Set it to a number to put a limit back.
+
+Measured with `bench_versioning.py run draft-read` on the published graph of 1,000,000 nodes and
+1,000,000 relationships, 4 CPUs (Postgres 16), on a draft of 499,147 changes made by one import:
+220,000 nodes and 220,000 relationships changed, and 10,000 nodes removed with the 49,147
+relationships on them. Each route was run twice, each time in a new process: first just after
+Postgres restarted, then again. The ranges span both.
+
+| Read | Overlaid (the default before, past 1,000,000 entities) | From Postgres, names from version rows | From Postgres, by name |
+|---|--:|--:|--:|
+| First view: the top level, the edges among it, their lineage roll-up | 41.3–42.4 s | 20.7–20.9 s: the top level fails | 5.25–5.31 s |
+| The top level's first page | 32.6–33.3 s | fails at 20 s, "taking too long to read" | 5.1–5.2 s in id order, then 0.02 s in name order |
+| A page of one type | 0.01–0.02 s | 3.7–4.7 s | 0.15–0.18 s |
+| The edges among the top level | 0.01 s | 0.56–0.80 s | 0.02 s |
+| Their lineage roll-up | 8.7–9.0 s | n/a: no top level | 0.10–0.12 s |
+| Expand, a node, resolve a urn, lineage | 0.01–0.04 s | n/a | 0.01–0.03 s |
+| Simple search | under 0.01 s | 14 s | 0.01 s |
+| Memory per web process, at its peak | 1.4 GB | 149 MB | 154 MB |
+
+- **The first view waits 5 s for the top level in name order,** then shows it in id order
+  (`ORDER_WAIT_SECS`). The name order is found in the background, 13 s here: in each web process,
+  once a version, for every contained node whose name sorts before the 20,000th top-level one.
+  Opened again after that, the top level takes 0.02 s in name order. Main's own takes about 3 s
+  (above).
+- **Building the draft's change list** took about 10 s on every route, unchanged.
+
+The search box's search, through the provider the canvas builds for a graph FalkorDB can't serve,
+each case run twice in one process (cold, then warm):
+
+| Search | Main | The draft |
+|---|--:|--:|
+| Names that start with the text: the first 1,000 of many | 0.13–0.17 s | 0.30–0.31 s |
+| Their next page | 0.26 s | 0.29 s |
+| Names that start with the text: about 100 | 0.06–0.07 s | 0.08–0.09 s |
+| A name exactly | 0.02–0.03 s | 0.03–0.04 s |
+| A urn exactly | 0.014 s | 0.025 s |
+| No match | 0.003 s | 0.004 s |
+| Inside a small container, among its nodes | 0.04 s, complete | 0.05–0.06 s, complete |
+| The same, walking every name | 2.0–2.2 s: 1 hit and a cursor | 3.0–3.2 s: 1 hit and a cursor |
+
+Each process stayed under 150 MB.
 
 ### An import into a partition many graphs share
 
@@ -870,7 +1042,7 @@ must be planned for its values each time.
 | Read a fork's `main` | `O(neighborhood)` in its root's store, over a patch set of `O(changed)` since the fork and its root parted (built once per fork head, then extended); past `GRAPHVER_FORK_REWIND_MAX`, composed in Postgres | §4.1 |
 | Read `main` (fresh) | `O(neighborhood)` in FalkorDB | hot path |
 | Read `main` at a past revision K (`?asOfSeq`, a preview) | `O(neighborhood)` in main's store, over a patch set of `O(changed since K)` built from content hashes — no payload, no FalkorDB copy — once per revision and head, then extended as the head moves; about 1.2 KB a changed entity in each web process that reads it | the machinery of a fork's `main` (§4.1, whose measurements apply); past `GRAPHVER_REVISION_REWIND_MAX` (100,000), refused with `409 revision_too_far` |
-| Read `main` (lagging) / draft / as-of | `O(neighborhood)` compose in Postgres | + `O(delta)` overlay for drafts; past `GRAPHVER_DRAFT_OVERLAY_MAX`, `O(page)` through the heads, except the top level, a type's list and simple search: `O(draft + main's nodes)` (§2, "Opening a draft of a million changes") |
+| Read `main` (lagging) / draft / as-of | `O(neighborhood)` compose in Postgres | + `O(delta)` overlay for drafts; past `GRAPHVER_DRAFT_OVERLAY_MAX`, `O(page)` through the heads and their name indexes, main's and the draft's merged; the top level in name order once a version per process, `O(contained nodes sorting early)` (§2, "Opening a draft of a million changes", "Searching while a graph is read from Postgres") |
 | Incremental projection window | `O(window)` MERGE/DELETE; a page at a time above `GRAPHVER_PROJECTION_PAGED_ABOVE` | idempotent |
 | **Full re-projection** | `O(N + E)` reads; a page of each side at a time above `GRAPHVER_PROJECTION_RECONCILE_STREAMED_ABOVE` | §4.2 |
 | Schema counts of `main` read from Postgres | counted in Postgres, once per commit | `schema_counts` |
@@ -1066,7 +1238,7 @@ and the pacing, build, residency, database-read and import ones) give only their
 | `GRAPHVER_GRAPH_LOCK_TIMEOUT_MS` | `5000` | longest wait for any one graph, draft, lifecycle, move, PR or graph-row lock; a write `_retry_seq` retries (save, checkpoint, pull, publish, merge, revert, restore, sync, bulk ingest) tries `GRAPHVER_COMMIT_MAX_RETRIES` times before 503 `lock_busy`, anything else answers it after one wait |
 | `GRAPHVER_FORK_REWIND_MAX` / `_WARN` | `200000` / `50000` | entities a fork's patch set may classify before its reads go to Postgres / parent changes not taken in that recommend an update ([17](17-forks-and-residency.md) §2, §7) |
 | `GRAPHVER_OVERLAY_CACHE_ENTRIES` | `400000` | entries the overlay deltas a process keeps for drafts' and forks' reads hold together: about 1.2 KB each (0.74 KB a draft's, 0.87 KB a fork's, measured, before allocator slack and the chains a rollup read keeps), so under 512 MB a process; an evicted delta is built again on its next read, 2 to 6 s at 50,000 to 145,000 entries |
-| `GRAPHVER_DRAFT_OVERLAY_MAX` / `GRAPHVER_DRAFT_PG_MAIN_MAX` | `200000` / `1000000` | changes, counting what was published since, past which a draft is read from Postgres a page at a time instead of overlaid / entities the published graph may hold for that, past which a draft stays overlaid at any size (§2, "Opening a draft of a million changes") |
+| `GRAPHVER_DRAFT_OVERLAY_MAX` / `GRAPHVER_DRAFT_PG_MAIN_MAX` | `200000` / `0` | changes, counting what was published since, past which a draft is read from Postgres a page at a time instead of overlaid / entities the published graph may hold for that, past which a draft stays overlaid at any size; `0`, no limit (a graph whose heads aren't named yet keeps 1,000,000 until they are) (§2, "Opening a draft of a million changes", "Searching while a graph is read from Postgres") |
 | `GRAPHVER_GC_YOUNG_THRESHOLD` | `50000` | allocations between the cyclic garbage collector's young collections in a versioning-worker process (Python's own is 2,000). At 2,000, each batch of rows a job reads outlives two young collections into the oldest generation, whose collections walk the whole heap: on Python 3.13 they took 47 s of a 100k + 100k round trip's 207 s, against 8 s of 168 s at 50,000. `0` leaves Python's own |
 | `GRAPHVER_HEADS_INDEX_READS` | on | current state found by key through the heads' identity columns ([02](02-data-model.md)): an import's nodes by urn or qualified name and relationships by their ends, a node's incident relationships, the landing's relationship ends; and an entity read by id as of a commit, through its branch's head; `0` sends every one of these to the version log, as before |
 | `GRAPHVER_HEADS_CORRECTION_MAX` | `50000` | entities a branch may have changed since a pinned layer's seq for that layer's identity lookups to correct the heads; past it they read the log |

@@ -352,8 +352,9 @@ Postgres meanwhile, slower and without its lineage summaries.
 
 While the graph store holds a version of a graph, its reads stay there, at the version it last
 finished, during an import or a rebuild. A graph it holds no version of — never loaded, written
-from nothing after a move, evicted — is read from Postgres, and every such read composes the
-whole graph. Those reads are bounded, so one large graph can't take the database connections
+from nothing after a move, evicted — is read from Postgres: its published version a page at a
+time through its head pointers, an earlier version or a fork's by composing it from the version
+log. Those reads are bounded, so one large graph can't take the database connections
 every other read needs: past [Reads at once per graph](/guide/versioned-graph-settings#database-readspergraph)
 or [Reads at once per process](/guide/versioned-graph-settings#database-readsperprocess), a read answers `429`;
 one that runs past [Longest read](/guide/versioned-graph-settings#database-readtimeoutms) answers
@@ -366,6 +367,23 @@ one that runs past [Longest read](/guide/versioned-graph-settings#database-readt
    memory, or set its class to **Always** so it stays loaded (in its settings: **Settings…** on its
    row in Admin → Versioned graphs).
 3. **If it is loading,** wait for the load; its reads return to the graph store when it lands.
+   - **Its lists come in id order rather than by name, and a search finds only exact urns
+     and qualified names,** while the projection lane is still naming the heads of a graph made
+     before `20261215_1000_gv_heads_names` (about 4 minutes per million nodes on 4 CPUs, a few
+     minutes a pass). To name every graph now, run
+     `python -m backend.app.services.versioning.heads_identity` once.
+   - **Its top level's first page comes in id order** while its alphabetical order is being
+     found, once a version in each web process, and for 5 minutes after finding it failed. The
+     web process logs why it failed (`ordering … failed`).
+   - **The search panel's search box finds names that start with the text, and exact names,
+     urns and qualified names,** with a note saying so. Other searches (properties,
+     descriptions, relationships) say search isn't available until the graph has loaded. Counts
+     wait and come back by themselves once it has: they answer `503 graph_catching_up`, which
+     the panel retries for up to 3 minutes, and the next ask after that counts again.
+   - **A draft past `GRAPHVER_DRAFT_OVERLAY_MAX` changes is read from Postgres too,** a page at a
+     time, whatever the graph's size. To have drafts of graphs past a size overlaid instead, as
+     before this release (each web process builds the whole draft: about 1.4 GB and 40 s for
+     500,000 changes), set `GRAPHVER_DRAFT_PG_MAIN_MAX` to that size.
 4. **If many graphs are read from Postgres at once,** check what their readers get while they
    update: Always the latest, the default [Read mode](/guide/versioned-graph-settings#reads-mode), reads a
    graph behind its head from Postgres, and so does any mode once a graph is further behind than
