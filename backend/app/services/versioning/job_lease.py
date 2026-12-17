@@ -22,7 +22,8 @@ import_export/runner):
   that never comes back would hold its leases forever, the keeper exits a wedged process.
 * **Fairness** — a claim prefers the workspace, then the person, running the fewest jobs of its
   kind (soft caps of ``JOBS_PER_WORKSPACE`` and ``JOBS_PER_USER``), runs ``package_inspect`` first
-  and ``publish`` next, and can cap how many bootstraps scan one FalkorDB provider at once.
+  and ``publish`` next, one graph's publishes one at a time, and can cap how many bootstraps scan
+  one FalkorDB provider at once.
 
 What a worker does with a :class:`Lease`: ``check()`` between units of work; end each unit's
 transaction with ``checkpoint(s, ...)``; ``finish``/``fail`` at the end; ``release()`` when told to
@@ -274,9 +275,16 @@ _FAIL = text(
 # --------------------------------------------------------------------------- #
 def _claimable(phase_pred: str) -> str:
     """The rows a claim may take, over ``jobs j``: pending and ready, or running and silent past
-    ``:stale`` (its worker died)."""
-    return (f"((j.status = 'pending' AND ({phase_pred})) "
-            "OR (j.status = 'running' AND j.updated_at < :stale))")
+    ``:stale`` (its worker died). Not a publish while a LIVE job advances its graph's main (a
+    publish, a fork's review merging into it, a fork's update from its parent): it could only wait
+    for that job's lock (``_lock_graph``), holding a slot all the while, so it waits queued instead,
+    holding none, and other graphs' jobs go ahead of it."""
+    return (f"(((j.status = 'pending' AND ({phase_pred})) "
+            "OR (j.status = 'running' AND j.updated_at < :stale)) "
+            f"AND NOT (j.job_type = 'publish' AND EXISTS (SELECT 1 FROM {_JOBS} w "
+            "WHERE w.graph_id = j.graph_id "
+            "AND w.job_type IN ('publish', 'fork_merge', 'fork_update') "
+            "AND w.status = 'running' AND w.updated_at >= :stale)))")
 
 
 def _person(job: str, branch: str) -> str:
@@ -299,7 +307,8 @@ def _claim_sql(phase_pred: str, *, provider_capped: bool):
        waits);
     4. the workspace running fewest, then the person running fewest, then the oldest job.
 
-    With a provider cap, a job whose (provider, origin) already has that many live is skipped."""
+    With a provider cap, a job whose (provider, origin) already has that many live is skipped, and
+    a publish waits while its graph's main is being advanced (:func:`_claimable`)."""
     cap = ("AND (SELECT coalesce(sum(p.n), 0) FROM running p "
            "WHERE p.provider_id IS NOT DISTINCT FROM j.provider_id "
            "AND p.origin = coalesce(j.summary->>'origin', 'graph')) < :provider_cap "
@@ -336,9 +345,10 @@ async def claim(session_factory, types: Sequence[str], *, phase_pred: str,
     (``TRANSFER_READY``, ``BOOTSTRAP_READY``, ``PURGE_READY``). ``stale_secs`` (default
     ``INGEST_STALE_SECS``) is how long a running job may be silent before it is taken over;
     ``ws_cap`` (default ``JOBS_PER_WORKSPACE``) the soft per-workspace share, ``person_cap``
-    (default ``JOBS_PER_USER``) the soft per-person one. With ``provider_cap`` the lane's claims
-    are serialized by an advisory lock, so two claimers can't both see a (provider, origin) under
-    its cap and both take one.
+    (default ``JOBS_PER_USER``) the soft per-person one. With ``provider_cap``, or ``publish``
+    among ``types``, the lane's claims are serialized by an advisory lock, so two claimers can't
+    both see a (provider, origin) under its cap, or a graph with no publish running, and both take
+    one.
 
     Some rows are failed in place instead of claimed, and the claim looks again:
 
@@ -359,7 +369,7 @@ async def claim(session_factory, types: Sequence[str], *, phase_pred: str,
     if provider_cap is not None:
         params["provider_cap"] = provider_cap
     async with session_factory() as s:
-        if provider_cap is not None:
+        if provider_cap is not None or "publish" in types:
             await s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
                             {"key": f"graphver:claim:{lane}"})
         for _ in range(_CLAIM_SKIPS):

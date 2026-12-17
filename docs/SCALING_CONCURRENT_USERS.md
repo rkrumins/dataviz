@@ -1058,7 +1058,9 @@ package inspections run on the transfer lane. Saves, checkpoints and small publi
   average minutes per job. Thirty jobs an hour averaging 4 minutes keep 2 slots busy, so the
   shipped minimum absorbs a steady day. Bursts queue: 20 ten-minute imports started together
   take about 50 minutes on 4 slots and about 20 on 16.
-- **Who waits:** a queued publish runs right after inspections, then each workspace's first
+- **Who waits:** a queued publish runs right after inspections, unless its graph already has a
+  publish (or a fork's merge or update) running. Then it waits queued, holding no slot, and the
+  rest of the queue goes ahead. After publishes come each workspace's first
   `GRAPHVER_JOBS_PER_WORKSPACE` (2) jobs, then each person's first `GRAPHVER_JOBS_PER_USER` (1).
   One person's burst of imports waits behind colleagues' single jobs, not in front of them, and
   a job waiting behind busy workers is never timed out as not started.

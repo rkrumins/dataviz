@@ -3,7 +3,8 @@
 The API only queues a job, and transfer runners claim it through ``job_lease.claim``. Proven here:
 runners claiming at once never take the same job; a job is claimed only once its creator queued it,
 oldest first within a workspace and fairly across workspaces and the people in one, a publish
-before the rest; a queued job reports how many are
+before the rest, but a graph's publishes one at a time: the rest wait queued, holding no slot, and
+other graphs' jobs go ahead of them; a queued job reports how many are
 ahead of it in its own slot, and package inspections have a slot of their own; two runners on one
 job — a zombie and its successor — never both land a write: the zombie's window rolls back and its
 finish is a no-op, while the successor runs at the next epoch; a job whose worker keeps dying fails
@@ -161,6 +162,52 @@ async def _fair_claims_per_person() -> None:
                                            branch_id=draft, actor="cat", message="m"))["job_id"]
     assert (await runner.claim_one()).job_id == publish
     await _tidy(gid)
+
+
+async def _one_graphs_publishes() -> None:
+    svc = GraphVersioningService()
+    ie = ImportExportService(versioning=svc, store=object())
+
+    async def graph(ws):
+        return (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id=ws,
+                                       actor="ann"))["graph_id"]
+
+    g, h = await graph("ws1"), await graph("ws2")
+    publishes = []
+    for owner in ("ann", "bob", "cat"):              # three drafts of g, each queued to publish
+        draft = await svc.open_draft(graph_id=g, owner=owner)
+        publishes.append((await ie.create_publish_job(
+            workspace_id="ws1", data_source_id=g, graph_id=g, branch_id=draft, actor=owner,
+            message="m"))["job_id"])
+    imported = (await ie.create_import_job(workspace_id="ws2", data_source_id=h, graph_id=h,
+                                           actor="dan", import_format="ndjson"))["job_id"]
+    await ie.start_import(imported)
+
+    # Two workers' slots claim at once. One of g's publishes runs; the others would only wait for
+    # its lock, each holding a slot, so they stay queued and h's import goes ahead of them.
+    first, second = TransferRunner(lambda: ie), TransferRunner(lambda: ie)
+    got = [lease for lease in await asyncio.gather(
+        *[r.claim_one() for r in (first, second) for _ in range(2)]) if lease]
+    assert sorted(lease.job_id for lease in got) == sorted([publishes[0], imported]), got
+    assert [(await ie.get_job(j))["status"] for j in publishes[1:]] == ["pending", "pending"]
+    async with db.graphver_session() as s:      # and no backlog the lane's workers fall behind on
+        assert (await job_lease.claimable_backlog(s))["transfer"]["claimable"] == 0
+
+    # Once it ends, the next of g's publishes runs, and only that one.
+    running = next(lease for lease in got if lease.job_id == publishes[0])
+    assert await running.finish("completed") is True
+    following = await first.claim_one()
+    assert following.job_id == publishes[1]
+    assert await second.claim_one() is None
+
+    # A fork's review merging into g advances g's main as a publish does: the last one waits for it.
+    assert await following.finish("completed") is True
+    async with db.graphver_session() as s:
+        s.add(JobORM(job_type="fork_merge", graph_id=g, workspace_id="ws1", status="running",
+                     started_at=_ago(0), updated_at=_ago(0)))
+    assert await first.claim_one() is None
+    await _tidy(g)
+    await _tidy(h)
 
 
 async def _a_zombie_and_its_successor() -> None:
@@ -456,6 +503,7 @@ async def _run() -> None:
     await _claims()
     await _fair_claims()
     await _fair_claims_per_person()
+    await _one_graphs_publishes()
     await _a_zombie_and_its_successor()
     await _jobs_that_must_not_run_again()
     await _the_inspect_slot()
