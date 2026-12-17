@@ -214,13 +214,15 @@ jobs:
                         "draft-read": 512}
           # What else holds at any size: a bulk property job's window is 10,000 entities (an
           # undo's, one commit of the job), and past 200,000 changes the draft's search answers as
-          # the published graph, saying so.
+          # the published graph, saying so. A draft's change counts still being prepared are asked
+          # for again, as the canvas asks; they arrive within a minute.
           WINDOWS = [("window_max_s", 15, "its longest window took {} s"),
                      ("window_statements_max", 100, "a window sent {} statements"),
                      ("decile_growth", 0.2, "its last windows ran {:.0%} slower than its first")]
           LIMITS = {"property": WINDOWS, "undo": WINDOWS, "property-again": WINDOWS,
                     "draft-search": [("requests", 60, "it took {} requests")],
-                    "draft-read": [("read_errors", 0, "{} of its reads failed")]}
+                    "draft-read": [("read_errors", 0, "{} of its reads failed"),
+                                   ("change_counts_s", 60, "its change counts took {} s to arrive")]}
           WRONG = {"falkor_eq_pg": "FalkorDB and Postgres disagree",
                    "changed_all": "the job left nodes unchanged",
                    "restored_ok": "the undo left nodes as the job wrote them",
