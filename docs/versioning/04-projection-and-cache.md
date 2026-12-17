@@ -362,6 +362,53 @@ window's pass and a surplus holds the graph back until a rebuild, as before.
 > relationship. `test_projection_hub_lookups.py` holds every statement to this shape.
 > `test_hub_lookups_live.py` measures each against a hub in CI's live FalkorDB job.
 
+### Loading a whole version in bulk (`bulk_load.py`)
+
+A key no reader reads is not merged into: the projection worker writes `main`'s whole head into a
+new, empty key instead. A merge looks every row up before it writes, pauses for readers and splits
+under pressure; an empty key has nothing to look up. At 1M nodes + 1M relationships the load took
+93 s where merging the same version took 285 s ([09](09-scale-limits-and-roadmap.md) §2,
+"Loading a whole version in bulk").
+
+- **When (`_may_load`).** A pass from seq 0 or 1 to a later version, on a key the platform owns that
+  serves nothing past the empty first version: a first load, a key holding only genesis, a reload
+  after unloading ([17](17-forks-and-residency.md) §12) and a move's reseed. Not when an item is
+  quarantined, nor after two failed passes in a row (`failed_attempts`): those merge, as before. A
+  build beside the serving key (§5) loads its new key the same way, in its first phase.
+- **How (`updates.loadMethod`, platform, read again before each load):**
+  - **GRAPH.BULK, then Cypher** (default): FalkorDB's binary bulk loader, in calls of about 32 MB.
+    Where FalkorDB refuses the command, the partial key is dropped and the same key is written
+    with Cypher `CREATE`, 5,000 rows a statement.
+  - **GRAPH.BULK only:** a refusal ends the load; that pass merges the version, and the key's
+    metadata records the refusal so the merge isn't restarted by the next pass.
+  - **Cypher only.**
+  - **Merge as before:** the off switch.
+- **One snapshot.** One `REPEATABLE READ, READ ONLY` transaction reads `main`'s head seq and streams
+  its live heads, nodes then relationships, a page at a time. Commits made during the load land
+  afterwards, as a normal catch-up from that seq.
+- **Items** are built by the seed's own builders and rules (`_node_item` / `_edge_item`, the
+  fingerprints, the label and type spelling, the native-property budget), so the key holds what a
+  seed writes. Empty and tombstoned heads are skipped. The lineage summaries (`AGGREGATED`) are not
+  written: the aggregation job derives them afterwards, as after every full seed. Two entities that
+  would share one node (the same label and urn) refuse the load before anything is kept: a merge
+  folds them into one node, and a load would make two. That pass merges.
+- **The key.** The pass drops the key first, and `GRAPH.BULK … BEGIN` refuses one that exists. Each
+  label's urn index is made after a `GRAPH.BULK` load, and before the label's first node under Cypher
+  so that its relationships find their ends through it; either way the pass waits until FalkorDB
+  reports every one operational. The counts FalkorDB holds are checked against what was sent. Then
+  the pass records the version like any other. Any failure drops the key, and reads stay where they
+  were (on Postgres, for a key that served nothing).
+- **Only the projection worker loads** (`FalkorProjector(bulk_loads=True)`: the worker's
+  `__main__`, and the worker lanes an API process runs in-process when configured to). A web
+  process's own pass (`project_now`, a rebuild requested in the API) leaves a load to the worker
+  and nudges it.
+- **One load at a time per worker process.** Building and encoding items is Python on one core,
+  and a load holds about 420 MB of the worker's memory at 1M + 1M. A second load due in the same
+  process returns `skipped: load_waiting`, sets `next_retry_at` about 15 s out and counts no
+  failure (`graphver_projection_loads_total{outcome="waiting"}`). A build beside waits the same way,
+  with `waiting` on the build. A load hands the event loop back every 1,000 rows, so other graphs'
+  passes in the process keep running meanwhile.
+
 ---
 
 ## 4. `project_graph` — the apply pipeline

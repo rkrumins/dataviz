@@ -9,6 +9,65 @@ limitations** — a changelog that only lists good news is not worth reading.
 
 ---
 
+## [Unreleased] — Whole versions load into FalkorDB in bulk
+
+A graph whose FalkorDB copy held nothing readers could use (its first load, a copy holding only
+the empty first version, a reload after unloading) merged its whole published version in item by
+item, and its readers read Postgres until that finished. At 1M nodes and 1M relationships that took
+285 s on a 4-CPU machine; a graph of 2.5M nodes and 2.5M relationships was still merging after
+45 minutes in production.
+
+### Added
+
+- **A whole version is written into a new, empty copy in bulk.** The projection worker reads the
+  published version in one Postgres snapshot and writes it with FalkorDB's bulk loader
+  (`GRAPH.BULK`), or with Cypher `CREATE` statements where FalkorDB refuses it. Each node and
+  relationship is built by the same rules as a seed, so the copy holds what merging would write.
+  At 1M nodes + 1M relationships on 4 CPUs, the copy served the new version after 93 s, against
+  285 s merging it in; FalkorDB itself was busy for half a second of it.
+- **Where it's used:** a first load; a copy holding only the empty first version (graphs stuck
+  "serving from Postgres" while their first large version merged); a reload after unloading; a
+  move's reseed; and the second copy a "Switch when ready" rebuild builds. A copy that serves
+  readers is still updated by merging only what changed.
+- **Setting "Load whole versions with"** (`updates.loadMethod`, Admin → Versioned graphs → Settings
+  → Updates & loading; `GRAPHVER_PROJECTION_LOAD_METHOD`): GRAPH.BULK, then Cypher (default);
+  GRAPH.BULK only; Cypher only; or Merge as before, which turns bulk loading off. It applies to
+  loads started after the change, without a restart.
+- **`graphver_projection_loads_total{method, outcome}`** counts loads that finished, were refused,
+  failed, or waited for another. A pass that loads reports what it loaded (method, nodes,
+  relationships, calls, seconds) in its stats and its log line.
+
+### Changed
+
+- **A load leaves no half-written copy.** Whatever stops it (a refusal, an error, a cancel, its
+  indexes not made), its key is dropped and the next pass loads again from the start; reads stay
+  where they were meanwhile. After two failed passes in a row, the graph merges as before.
+- **A worker process loads one graph at a time.** Building the items is Python on one core, and a
+  load holds about 420 MB of the worker's memory at 1M nodes + 1M relationships. A second load due
+  in the same process waits about 15 s and asks again, counting no failure. A load hands the event
+  loop back every 1,000 rows, so other graphs' updates in that worker keep going.
+- **Only the projection worker loads in bulk.** A rebuild asked for in the API, or a web process's
+  own pass, leaves the load to the worker and wakes it.
+
+### Upgrading
+
+- No migration. Bulk loading is on by default; "Merge as before" turns it off.
+- A load's memory grows with the graph: about 420 MB at 1M + 1M, and by extrapolation about
+  800 MB at 2.5M + 2.5M and 1.4 GB at 5M + 5M, on top of the worker's own. The shipped worker
+  manifest allows 4 GiB.
+
+### Known limitations
+
+- `GRAPH.BULK` hasn't been run against a FalkorDB cluster. A `MOVED` or `CLUSTERDOWN` reply fails
+  that load, which is retried and then merged; "Cypher only" keeps `GRAPH.BULK` off a cluster.
+- Until the copy is loaded, reads still go to Postgres, and at millions of entities the canvas's
+  first reads can time out there. A load shortens that wait from over an hour to minutes; it
+  doesn't remove it.
+- A copy that serves readers still merges each new version in, however large it is, and a rebuild
+  of an "Update in place" graph still repairs its copy in place.
+- A load has no resume point: one that fails starts again from the beginning.
+- Lineage summaries are built afterwards by the aggregation job, as after any full seed.
+
 ## [Unreleased] — What a merged draft changed, commit by commit
 
 After a draft was merged, opening any of its commits under "merged N commits" said "No changes in

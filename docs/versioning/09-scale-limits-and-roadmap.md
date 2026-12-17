@@ -412,6 +412,8 @@ built in. The key it loaded matched a seed's, node for node and property for pro
 writes and reads took 3.9 s and 2.0 s of FalkorDB's time. The bulk load took 0.4 s to send, in three
 calls, and 0.1 s to index, but 2.6 s to encode in plain Python: it would save about 2.8 s, 11%, of a
 24.9 s seed, under the 25% set for it. A load can't resume part-way: one that fails starts again.
+It was built in later, for whole versions written into a key no reader reads, where merging
+1M + 1M took 285 s against the load's 93 s ("Loading a whole version in bulk", below).
 
 **Settings around it**, one round trip each on the same graph, back to back:
 
@@ -448,6 +450,43 @@ took 1.63 s and 170 MB of WAL.
 | Row resolutions in an insert-only table | 100,000 resolutions: 0.33 s instead of 1.0 s; 41.5 MB of WAL instead of 79 MB; reading them back through a join costs 0.1–0.19 s more | A new table, and its sweep | Modest: 3.2 s of the import at 100k, 31 s at 500k. Worth doing with the import's next change |
 | lz4 compression of large payloads | No payload reaches 2 KB: nodes average 451 B, relationships 246 B | — | Doesn't apply |
 | Payloads stored once, by content hash | `main` repeats none: the 500k graph's 5.5M node versions have 5.5M distinct hashes. Narrow rows took 3% off the insert | Reading a payload through the join took 25–30% longer; every version row migrates; payloads left by removed drafts need a sweep | Drop |
+
+### Loading a whole version in bulk
+
+A key no reader reads is now loaded rather than merged into: a first load, a copy holding only the
+empty first version, a reload after unloading, a move's reseed, and the second copy a "Switch when
+ready" rebuild builds ([04](04-projection-and-cache.md) §3, "Loading a whole version in bulk").
+That's where a production graph of 2.5M nodes and 2.5M relationships was still merging its first
+large version after 45 minutes, its readers on Postgres throughout.
+
+Measured on the 1M nodes + 1M relationships graph, 4 CPUs, from a key holding only the empty first
+version to that key serving the version, one pass each (`bulk_bench`). Every key matched Postgres's
+counts, 1,000,000 and 1,000,000; `test_bulk_load_live.py` checks a loaded key against a merged one,
+item by item. The columns overlap: a merge reads Postgres while it writes FalkorDB.
+
+| Load whole versions with | Pass | FalkorDB busy | In Postgres | Worker CPU | Worker peak | Event loop p99 | Statements, FalkorDB calls |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| GRAPH.BULK, then Cypher (default) | 93.0 s | 0.5 s | 4.2 s | 74 s | 533 MB | 224 ms | 136, 30 |
+| Cypher only | 189.1 s | 37.7 s | 5.1 s | 90 s | 335 MB | 321 ms | 214, 423 |
+| Merge as before | 284.6 s | 69.2 s | 182.1 s | 155 s | 225 MB | 262 ms | 1,623, 877 |
+
+- **The load's time is Python on one core:** 74 s of the worker's CPU to build and encode 2M
+  items, about 37 µs each. Postgres streamed them in one snapshot in 4 s, and FalkorDB took 17
+  calls of about 32 MB in half a second. A slower network or a busier FalkorDB barely changes
+  that, unlike the merge's 1,623 statements and 877 FalkorDB calls, each paying a round trip.
+- **Memory:** the worker peaked at 533 MB, about 420 MB above its 112 MB at rest. It holds each
+  node's id in the key until the relationships are written (about 160 MB per million nodes), the
+  relationships written so far (about 87 MB per million), and one call as it's built. By
+  extrapolation that's about 800 MB at 2.5M + 2.5M and 1.4 GB at 5M + 5M. So a worker process
+  loads one graph at a time; another load due in it waits about 15 s and asks again, counting no
+  failure.
+- **The event loop:** the first run built each page of 20,000 rows without handing the loop back,
+  and other passes in the worker waited up to a second at a time (p99 990 ms, a 98.8 s pass). The
+  load now hands it back every 1,000 rows: p99 224 ms, below the merge's, and the pass took 93.0 s.
+- **Cypher only** writes the same key with `CREATE` statements of 5,000 rows, relationships merged
+  between ends found by their urn indexes. It took two thirds of the merge's time.
+- **Not measured here:** a graph past 1M + 1M (it doesn't fit this machine's disk), and a FalkorDB
+  cluster. A `MOVED` or `CLUSTERDOWN` reply fails that load, which is retried, then merged.
 
 ### Measuring at your size
 

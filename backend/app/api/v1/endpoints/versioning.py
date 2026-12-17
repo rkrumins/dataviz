@@ -324,6 +324,10 @@ async def rebuild_now(graph_id: str) -> None:
         if proj is None:
             await nudge_projection(graph_id)             # worker deployments pick it up
             return
+        if await proj.loads_in_bulk(graph_id):
+            # A key no reader reads is loaded in bulk, by the worker, rather than merged whole here.
+            await nudge_projection(graph_id)
+            return
         result = await asyncio.wait_for(
             proj.project_graph(graph_id), vconfig.REBUILD_SYNC_TIMEOUT_SECS)
         if result.get("skipped") in ("in-flight", "superseded"):

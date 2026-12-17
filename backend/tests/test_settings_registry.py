@@ -63,7 +63,7 @@ _CONTRACT_KEYS = (
     "reads.mode", "reads.maxVersionsBehind",
     "updates.statementTargetMs", "updates.writeCeilingSecs", "updates.pacingRatio",
     "updates.readPressureRatio", "updates.retireGraceSecs", "updates.readAhead",
-    "updates.checkPageSize",
+    "updates.checkPageSize", "updates.loadMethod",
     "builds.aboveRows", "builds.forRebuilds", "builds.method", "builds.copyRoomPct",
     "builds.copyMaxBytes", "builds.noRoom", "builds.noRoomAlertSecs", "builds.perWorker",
     "builds.maxAttempts", "builds.switchMaxLagRows",
@@ -221,7 +221,7 @@ def test_the_registry_holds_the_contracts_settings():
     """The store, the API and the app are built against these keys: renaming or adding one is a
     change to the contract, made there first."""
     assert tuple(_KEYS) == _CONTRACT_KEYS
-    assert len(BY_KEY) == len(SETTINGS) == 50
+    assert len(BY_KEY) == len(SETTINGS) == 51
 
 
 def test_categories_are_seven_and_every_setting_sits_in_one_of_their_sections():

@@ -280,6 +280,12 @@ PROJECTION_RECONCILE_STREAMED_ABOVE: int = int(os.getenv("GRAPHVER_PROJECTION_RE
 # versioned-graph setting updates.readAhead, which a system administrator sets live; the passes
 # read the setting.
 PROJECTION_LOOKAHEAD: bool = os.getenv("GRAPHVER_PROJECTION_LOOKAHEAD", "1").lower() not in ("0", "false", "no")
+# How the versioning worker writes a whole version into a key no reader reads (a first load, a copy
+# holding only the empty first version, a reload, a build's second copy): bulk_then_cypher (one
+# GRAPH.BULK load, Cypher CREATE where FalkorDB refuses GRAPH.BULK), bulk (GRAPH.BULK only; refused,
+# the version is merged as before), cypher (Cypher CREATE only) or merge (merged as before). The
+# default of the versioned-graph setting updates.loadMethod, which a system administrator sets live.
+PROJECTION_LOAD_METHOD: str = os.getenv("GRAPHVER_PROJECTION_LOAD_METHOD", "bulk_then_cypher")
 WORKER_HEALTH_PORT: int = _env_port("GRAPHVER_WORKER_HEALTH_PORT", 8092)
 PROJECTION_INPROCESS: bool = os.getenv("GRAPHVER_PROJECTION_INPROCESS", "").lower() in ("1", "true", "yes")
 # Ceiling for an EXPLICIT operator rebuild run in-process (Data health → "Rebuild"):
