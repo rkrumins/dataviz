@@ -23,6 +23,11 @@ import { chain, node as estateNode, tree } from './fixtures'
 beforeEach(() => { vi.useRealTimers(); localStorage.clear() })
 afterEach(() => resetBoard())
 
+/** Until the board has settled: nothing on its way, no glide, its lineage in. */
+const still = () => waitFor(async () => {
+  expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
+}, { timeout: 15_000 })
+
 /** Open each, in turn, once its first child is drawn. */
 async function open(...ids: string[]) {
   for (const id of ids) {
@@ -290,6 +295,8 @@ describe('one tab stop, and the keys', () => {
     await mount({ draft: false })
     await open('d:0', 'd:0/s:0')
     await focusOn('d:0')
+    // The lineage the opens ask for may re-sort what they opened when it lands: that layout isn't the keys'.
+    await still()
     const gx = (window as unknown as { __gxProbe: { reset: () => void; read: () => { timings: Record<string, unknown> } } }).__gxProbe
     gx.reset()
     for (let i = 0; i < 20; i++) await key('ArrowDown', { ctrlKey: true })
@@ -484,11 +491,6 @@ describe('a card’s menu from the keyboard', () => {
 })
 
 describe('focus kept after an action', () => {
-  /** Until the board has settled: nothing on its way, no glide, its lineage in. */
-  const still = () => waitFor(async () => {
-    expect(await (window as unknown as { __gxSettled: () => Promise<boolean> }).__gxSettled()).toBe(true)
-  }, { timeout: 15_000 })
-
   it('gives focus back to the card once Move to another parent… or Link to…, asked from its keys, closes', async () => {
     await mount({ draft: true })
     await open('d:0')
