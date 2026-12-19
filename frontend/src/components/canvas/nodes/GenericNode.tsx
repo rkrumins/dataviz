@@ -191,7 +191,11 @@ export const GenericNode = memo(function GenericNode({
   // Guard entityType like every other read: types not in the schema (custom
   // graphs — the visual fallback above exists for exactly that) must degrade,
   // not crash the canvas.
-  const isExpandable = (entityType?.behavior?.expandable ?? false) && ((entityData.childCount ?? 0) > 0)
+  // A count the server didn't give (null) is unknown, not zero — the loader asks the server for
+  // it — so a type that can hold others still offers its chevron.
+  const childCount = entityData.childCount
+  const isExpandable = (entityType?.behavior?.expandable ?? false)
+    && (childCount == null ? (entityType?.hierarchy?.canContain?.length ?? 0) > 0 : childCount > 0)
   // Expansion mode from ontology definition: 'inline' expands in-place, 'graph' expands the canvas
   const expansionMode: 'inline' | 'graph' = (entityType?.behavior as any)?.expansionMode ?? 'graph'
   // Add-child affordance is ontology-gated: shown only when this type can
@@ -486,8 +490,10 @@ export const GenericNode = memo(function GenericNode({
                 e.stopPropagation()
                 onToggleExpanded(id)
               }}
+              // nodrag: React Flow otherwise takes a press that moves a pixel for a node drag,
+              // and the click never arrives.
               className={cn(
-                "w-5 h-5 rounded flex items-center justify-center",
+                "nodrag nopan w-5 h-5 rounded flex items-center justify-center",
                 "hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
               )}
             >
@@ -564,7 +570,7 @@ export const GenericNode = memo(function GenericNode({
           <button
             title={`Load ${hiddenCount} more items`}
             className={cn(
-              "absolute -bottom-2 -right-2 w-6 h-6 rounded-full flex items-center justify-center",
+              "nodrag nopan absolute -bottom-2 -right-2 w-6 h-6 rounded-full flex items-center justify-center",
               "bg-canvas-elevated shadow-md border-2",
               "hover:scale-110 transition-transform cursor-pointer"
             )}

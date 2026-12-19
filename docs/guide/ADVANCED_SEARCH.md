@@ -66,7 +66,14 @@ server as you type (from two characters; **Enter** searches even one).
 - **Look in** narrows where the word must appear: **Everything**, **Name**,
   **Description**, **Tags**, or any property the View's entities carry.
 - **Match** chooses **Contains**, **Starts with**, **Ends with** or **Is
-  exactly**.
+  exactly** — and, on the new Graph canvas, **Words**.
+- On the new Graph canvas (a preview), the box looks in **Name** by **Words**
+  unless you change it: every word you type starts a word of the name, in any
+  order, so *ledg ent* finds *ledger_entries* and *LedgerEntries*. **Look in**
+  and **Match** are always shown there. Looking anywhere other than **Name**
+  matches by **Contains**, and clearing the box goes back to **Words**. On a
+  graph whose names aren't kept as words yet, each word is matched anywhere in
+  the name instead, and an amber dot on **Match** says so.
 - The list shows the **Top matches** (the first ten). **↑ / ↓**, **Home** and
   **End** move through them; **Enter** reveals one on the canvas.
 - **Esc** closes the list first, then clears the search (and its highlights).

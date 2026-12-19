@@ -38,6 +38,7 @@ import type {
     LayerAssignmentRequest,
     LayerAssignmentResult,
     GraphSchemaStats,
+    TypeCounts,
     OntologyMetadata,
     GraphSchema,
     AggregatedEdgeRequest,
@@ -1251,6 +1252,10 @@ export class RemoteGraphProvider implements GraphDataProvider {
             throw new Error('Schema stats unavailable: cache miss or backend error')
         }
         return data
+    }
+
+    async getTypeCounts(): Promise<TypeCounts> {
+        return await this.fetch<TypeCounts>('/types/counts')
     }
 
     async getOntologyMetadata(): Promise<OntologyMetadata> {

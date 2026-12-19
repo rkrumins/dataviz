@@ -1,4 +1,4 @@
-"""GRAPH.COPY on the FalkorDB this deployment pins (v4.18.11): what building a graph's next version in
+"""GRAPH.COPY on the FalkorDB this deployment pins (v4.22.6): what building a graph's next version in
 a second key, beside the key that serves it (doc 14 §6, New-version builds), can rely on. A spike:
 it asserts what a copy must do, and records what one costs, to size the builds' room and pacing.
 

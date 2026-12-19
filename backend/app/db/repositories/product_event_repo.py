@@ -74,6 +74,7 @@ _SUMMARISED_TYPES = (
     "docs.search_miss",
     "tour.completed",
     "tour.skipped",
+    "client.error",
 )
 
 
@@ -95,6 +96,9 @@ async def summary(session: AsyncSession, *, since_iso: str, top: int = 15) -> di
     tour_completed_by: Counter[str] = Counter()
     tour_skipped_by: Counter[str] = Counter()
     tour_dropoff: dict[str, Counter[int]] = {}
+    client_errors = 0
+    errors_by_surface: Counter[str] = Counter()
+    errors_by_kind: Counter[tuple[str, str, str]] = Counter()
 
     for r in rows:
         p = _decode(r)
@@ -122,6 +126,14 @@ async def summary(session: AsyncSession, *, since_iso: str, top: int = 15) -> di
             step = p.get("atStep")
             if isinstance(step, int) and not isinstance(step, bool):
                 tour_dropoff.setdefault(tid, Counter())[step] += 1
+        elif r.event_type == "client.error":
+            # Where it broke, and what broke: the same error, from many people, is one row.
+            client_errors += 1
+            surface = str(p.get("surface") or "unknown")[:40]
+            errors_by_surface[surface] += 1
+            name = str(p.get("name") or "Error")[:60]
+            message = str(p.get("message") or "")[:200]
+            errors_by_kind[(surface, name, message)] += 1
 
     # Per-tour funnel: completion rate and where skippers bailed. Built from the
     # tourId/atStep we already record on tour.completed / tour.skipped.
@@ -159,7 +171,21 @@ async def summary(session: AsyncSession, *, since_iso: str, top: int = 15) -> di
             {"query": q, "count": n} for q, n in miss_counter.most_common(top)
         ],
         "tours": {"completed": tour_completed, "skipped": tour_skipped, "funnel": tour_funnel},
-        "totalEvents": len(rows),
+        "clientErrors": {
+            "total": client_errors,
+            # Most first, then by name, so equal counts keep one order between reads.
+            "bySurface": [
+                {"surface": s, "count": n}
+                for s, n in sorted(errors_by_surface.items(), key=lambda kv: (-kv[1], kv[0]))
+            ],
+            "top": [
+                {"surface": s, "name": name, "message": message, "count": n}
+                for (s, name, message), n in sorted(
+                    errors_by_kind.items(), key=lambda kv: (-kv[1], kv[0]))[:top]
+            ],
+        },
+        # The docs and tour signals, as before: errors are counted on their own.
+        "totalEvents": len(rows) - client_errors,
     }
 
 

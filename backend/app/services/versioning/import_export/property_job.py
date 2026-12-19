@@ -688,7 +688,12 @@ def predicate_recheck(predicate: Any) -> Optional[Callable[[Dict[str, Any]], boo
 
     The search runs on the published graph, so an entity the draft has changed may be among its
     matches and no longer match on the draft — as the draft-aware counts of the Review step see it.
-    Checked again, a window leaves it alone. ``predicate``: as the job keeps it (JSON)."""
+    Checked again, a window leaves it alone. ``predicate``: as the job keeps it (JSON).
+
+    A search by words is checked again by Contains — each word anywhere in the name: on a key whose
+    helpers the engine doesn't trust it matched that way, and a check by words there would leave
+    alone matches the reader chose to edit. Under a NOT, Contains would do that where it matched by
+    words, so such a search isn't checked again."""
     from pydantic import TypeAdapter
 
     from backend.app.providers.draft_search import inexact
@@ -696,9 +701,9 @@ def predicate_recheck(predicate: Any) -> Optional[Callable[[Dict[str, Any]], boo
     from backend.common.predicate_eval import matches
 
     p = unwrap_edges(TypeAdapter(Predicate).validate_python(predicate))
-    if inexact(p, set()) is not None or not _own_values(p):
+    if inexact(p, set()) is not None or not _own_values(p) or _words_negated(p):
         return None
-    return lambda node: matches(node, p)
+    return lambda node: matches(node, p, words_by="contains")
 
 
 def _own_values(p) -> bool:
@@ -708,6 +713,13 @@ def _own_values(p) -> bool:
     if p.kind in ("layer", "descendantOf", "edges"):
         return False
     return p.kind != "is" or all(ref.urn for ref in p.refs)
+
+
+def _words_negated(p, negated: bool = False) -> bool:
+    """Whether a search by words sits under a NOT in ``p``."""
+    if p.kind == "group":
+        return any(_words_negated(c, negated or p.op == "not") for c in p.children)
+    return negated and p.kind == "text" and p.match == "fulltext"
 
 
 @dataclass(frozen=True)

@@ -5,17 +5,19 @@
  * trailing day-window: "was this helpful?" votes, product-tour
  * engagement, and — the headline insight — searches that returned
  * nothing ("content gaps"), which tell the team what docs to write.
+ * Beside them, the errors parts of the app reported (the new Graph
+ * canvas), grouped by where and what broke.
  *
  * Visual language mirrors AdminOverview: gradient hero, KPI strip,
  * table, and matching loading skeletons.
  */
 import { useState } from 'react'
-import { AlertCircle, BarChart3, Search, ThumbsUp, MessageSquare, Compass, FileQuestion } from 'lucide-react'
+import { AlertCircle, AlertTriangle, BarChart3, Search, ThumbsUp, MessageSquare, Compass, FileQuestion } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { useAdminTelemetry } from '@/hooks/useAdminTelemetry'
-import type { HelpfulByPage } from '@/services/telemetryAdminService'
+import type { ClientErrorsSummary, HelpfulByPage } from '@/services/telemetryAdminService'
 
 const DAY_WINDOWS = [7, 30, 90] as const
 
@@ -61,7 +63,7 @@ export function AdminTelemetry() {
         )
     }
 
-    const { helpful, contentGaps, tours, totalEvents } = data
+    const { helpful, contentGaps, tours, totalEvents, clientErrors } = data
     // `funnel` is a newer field — tolerate a backend that predates it so the
     // panel renders (empty funnel) instead of crashing.
     const funnel = tours.funnel ?? []
@@ -185,6 +187,9 @@ export function AdminTelemetry() {
                 </div>
             </section>
 
+            {/* Errors parts of the app reported; absent from servers that predate them. */}
+            {clientErrors && <ClientErrors errors={clientErrors} />}
+
             {/* Tour funnel — completion rate and where users bail. */}
             <section className="mb-8">
                 <div className="flex items-center gap-2 mb-3">
@@ -288,6 +293,68 @@ export function AdminTelemetry() {
     )
 }
 
+// ── Client errors ────────────────────────────────────────────────────
+
+/** What each reporting part of the app is called here. */
+const SURFACE_NAMES: Record<string, string> = { 'graph-board': 'New Graph canvas' }
+
+function surfaceName(surface: string): string {
+    return SURFACE_NAMES[surface] ?? surface
+}
+
+function ClientErrors({ errors }: { errors: ClientErrorsSummary }) {
+    return (
+        <section className="mb-8" aria-labelledby="telemetry-client-errors">
+            <div className="flex items-center gap-2 mb-3">
+                <AlertTriangle className="w-4 h-4 text-rose-500" aria-hidden="true" />
+                <h2 id="telemetry-client-errors" className="text-sm font-bold text-ink">
+                    Errors — what broke, and how often
+                </h2>
+                {errors.total > 0 && (
+                    <span className="text-xs text-ink-muted">
+                        {compactNum(errors.total)} reported
+                        {errors.bySurface.map(s => ` · ${surfaceName(s.surface)} ${compactNum(s.count)}`).join('')}
+                    </span>
+                )}
+            </div>
+            <div className="border border-rose-500/20 rounded-xl bg-gradient-to-br from-rose-500/[0.05] to-transparent overflow-hidden">
+                {errors.top.length === 0 ? (
+                    <div className="px-5 py-10 text-center">
+                        <p className="text-sm text-ink-muted">No errors reported in this window.</p>
+                    </div>
+                ) : (
+                    <ul>
+                        {errors.top.map((row, i) => (
+                            <li
+                                key={`${row.surface}|${row.name}|${row.message}`}
+                                className={cn(
+                                    "flex items-center gap-4 px-5 py-3 border-b last:border-b-0 border-rose-500/10",
+                                    i % 2 === 0 && "bg-black/[0.01] dark:bg-white/[0.01]",
+                                )}
+                            >
+                                <span className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                                    {surfaceName(row.surface)}
+                                </span>
+                                <span
+                                    className="flex-1 min-w-0 text-sm text-ink truncate font-mono"
+                                    title={`${row.name}: ${row.message}`}
+                                >
+                                    <span className="font-semibold">{row.name}</span>
+                                    {row.message ? `: ${row.message}` : ''}
+                                </span>
+                                <span className="w-16 shrink-0 text-right text-sm font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                                    {compactNum(row.count)}
+                                    <span className="text-[10px] font-medium text-ink-muted ml-1">times</span>
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </div>
+        </section>
+    )
+}
+
 // ── Header ───────────────────────────────────────────────────────────
 
 interface HeaderProps {
@@ -311,7 +378,7 @@ function Header({ days, setDays, isFetching }: HeaderProps) {
                         )}
                     </h1>
                     <p className="text-sm text-ink-muted mt-1">
-                        Product-usage signals: feedback, content gaps, and tour engagement.
+                        Product-usage signals: feedback, content gaps, tour engagement, and errors.
                     </p>
                 </div>
             </div>

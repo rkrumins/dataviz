@@ -106,6 +106,48 @@ describe('useChangesInside', () => {
     await waitFor(() => expect(asked()).toEqual([['db'], ['db', 's']]))
   })
 
+  it('given the containers to ask about, asks about those alone — a landing in the store asks nothing', async () => {
+    load(node('db'), node('s'), node('t'))
+    const { rerender } = renderHook((p: { containers: readonly string[] }) =>
+      useChangesInside('ws1', 'g1', 'br_1', { enabled: true, version: 1, containers: p.containers }),
+    { initialProps: { containers: ['s'] } })
+    await waitFor(() => expect(asked()).toEqual([['s']]))
+    load(node('db'), node('s'), node('t'), node('x'))
+    await act(async () => {})
+    expect(asked()).toEqual([['s']])
+    // A canvas drawing more names more: only the new one is asked about.
+    rerender({ containers: ['s', 't'] })
+    await waitFor(() => expect(asked()).toEqual([['s'], ['t']]))
+  })
+
+  it('asks no more once its canvas closes: a retry still due is never sent', async () => {
+    vi.useFakeTimers()
+    api.getChangesInside.mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }))
+    load(node('db'))
+    const { unmount } = render()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(api.getChangesInside).toHaveBeenCalledTimes(1)
+    unmount()
+    // The next canvas, on another draft, holds the counts now.
+    useChangesInsideStore.setState({ scope: 'ws1|g2|br_2', byName: new Map([['x', [1, 0, 0]]]), steppable: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(api.getChangesInside).toHaveBeenCalledTimes(1)
+    expect(useChangesInsideStore.getState().scope).toBe('ws1|g2|br_2')
+  })
+
+  it('writes nothing once its canvas closes: an answer still on its way leaves the next canvas’s counts alone', async () => {
+    let reply: (v: unknown) => void = () => {}
+    api.getChangesInside.mockReturnValueOnce(new Promise((resolve) => { reply = resolve }))
+    load(node('db'))
+    const { unmount } = render()
+    await waitFor(() => expect(api.getChangesInside).toHaveBeenCalledTimes(1))
+    unmount()
+    useChangesInsideStore.setState({ scope: 'ws1|g2|br_2', byName: new Map([['x', [1, 0, 0]]]), steppable: true })
+    await act(async () => { reply(answer({ db: [9, 9, 9] })) })
+    expect(useChangesInsideStore.getState().scope).toBe('ws1|g2|br_2')
+    expect(held()).toEqual({ x: [1, 0, 0] })
+  })
+
   it('clears what it holds when no longer wanted', async () => {
     api.getChangesInside.mockResolvedValueOnce(answer({ db: [1, 0, 0] }))
     load(node('db'))

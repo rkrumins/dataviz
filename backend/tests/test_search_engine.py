@@ -926,7 +926,8 @@ class TestFacets:
         scan({"A": _rows("a", 3)})
         calls = []
 
-        async def facets(provider, query, specs, sid, store, run, budget_s, settings):
+        async def facets(provider, query, specs, sid, store, run, budget_s, settings,
+                         words_by=None):
             calls.append(sid)
             await asyncio.sleep(0.05)
             await store.save_facets(sid, [[]], 60)
@@ -942,7 +943,8 @@ class TestFacets:
     async def test_facets_that_fail_say_why_and_do_not_cost_the_hits(self, scan, monkeypatch):
         scan({"A": _rows("a", 3)})
 
-        async def facets(provider, query, specs, sid, store, run, budget_s, settings):
+        async def facets(provider, query, specs, sid, store, run, budget_s, settings,
+                         words_by=None):
             await store.save_facets(sid, {"error": "too slow"}, 60)
 
         monkeypatch.setattr(engine_mod, "_compute_facets", facets)
@@ -1624,7 +1626,8 @@ class TestAncestorTally:
     async def test_facets_keep_the_order_they_were_asked_in(self, scan, monkeypatch):
         scan(self.UNITS, tallies=self.TALLIES)
 
-        async def facets(provider, query, specs, sid, store, run, budget_s, settings):
+        async def facets(provider, query, specs, sid, store, run, budget_s, settings,
+                         words_by=None):
             assert [a.by for a in specs] == ["entityType"]
             await store.save_facets(sid, [[{"ancestorUrn": "t", "ancestorDisplayName": "t",
                                             "ancestorEntityType": "t",

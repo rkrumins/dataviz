@@ -248,6 +248,14 @@ export const guideEntries: GuideEntry[] = [
     importFn: () => import('@docs/guide/LINEAGE_LENS.md?raw'),
   },
   {
+    slug: 'graph-board',
+    section: 'viewer',
+    persona: 'viewer',
+    title: 'The New Graph Canvas (Preview)',
+    description: 'Open a Graph view level by level, go to any entity in it, trace from it, arrange it and keep it that way',
+    importFn: () => import('@docs/guide/GRAPH_BOARD.md?raw'),
+  },
+  {
     slug: 'navigating-layers',
     section: 'viewer',
     persona: 'viewer',

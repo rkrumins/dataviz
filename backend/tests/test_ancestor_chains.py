@@ -223,6 +223,8 @@ def _walker(buckets=None, answers=None, *, failing=()):
         return buckets
 
     async def _ro(cypher, params=None, timeout=None, op=None):
+        if op == "helpers.stamp":       # the board helpers' stamp: none here, so chains read as before
+            return SimpleNamespace(result_set=[])
         p.queried.append(cypher)
         if any(f"(child:{label})" in cypher for label in failing):
             raise RuntimeError("bucket failed")

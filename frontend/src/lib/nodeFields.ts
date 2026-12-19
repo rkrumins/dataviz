@@ -24,6 +24,7 @@ export const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
   'properties', 'propertiesRaw',
   'urnSource', 'nameSource',
   'gvHash',
+  'gxCc', 'gxPc', 'gxGen', 'gxAlt',
 ])
 
 type Bag = Record<string, unknown>

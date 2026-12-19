@@ -127,7 +127,7 @@ async def test_scrambled_page_rows_sorted_and_cursor_is_page_max(monkeypatch):
     # The keyset ordering now sorts by (displayName, urn) directly — the
     # load-bearing property is unchanged: aggregation is re-projected through
     # a WITH before ORDER BY, so the count survives the reorder.
-    assert "WITH n, count(child) as childCount ORDER BY" in page_cypher
+    assert "WITH n, count(DISTINCT child) as childCount ORDER BY" in page_cypher
 
 
 # ── Provider-level: count query is best-effort; page is not ─────────

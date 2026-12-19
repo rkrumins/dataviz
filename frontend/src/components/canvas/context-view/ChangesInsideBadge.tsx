@@ -36,7 +36,7 @@ const SPLIT = [
   { word: 'removed', dot: 'bg-rose-500', bar: 'bg-rose-500' },
 ] as const
 
-export function ChangesInsideBadge({ name, label, counts, steppable, onOpen, className }: {
+export function ChangesInsideBadge({ name, label, counts, steppable, onOpen, className, tabIndex }: {
   /** The canvas's name for the row: what the step-through asks for. */
   name: string
   /** What the row is called, for the tip and the accessible name. */
@@ -47,6 +47,8 @@ export function ChangesInsideBadge({ name, label, counts, steppable, onOpen, cla
   /** Opens the row: the click, where the changes can't be stepped through. */
   onOpen: () => void
   className?: string
+  /** Its place in the tab order (a canvas with one tab stop a card gives the card's own). */
+  tabIndex?: number
 }) {
   const total = counts[0] + counts[1] + counts[2]
   if (total <= 0) return null
@@ -72,6 +74,7 @@ export function ChangesInsideBadge({ name, label, counts, steppable, onOpen, cla
     >
       <button
         type="button"
+        tabIndex={tabIndex}
         data-changes-inside
         onClick={(e) => {
           e.stopPropagation()

@@ -347,6 +347,13 @@ export const docEntries: DocEntry[] = [
     importFn: () => import('@docs/features/feature-flags.md?raw'),
   },
   {
+    slug: 'graph-board-release',
+    section: 'dev-workflow',
+    title: 'New Graph Canvas: Release Criteria',
+    description: 'What it was measured against, the pilot, and when it becomes the default',
+    importFn: () => import('@docs/features/graph-board-release.md?raw'),
+  },
+  {
     slug: 'integration-testing',
     section: 'dev-workflow',
     title: 'Local Integration Testing',

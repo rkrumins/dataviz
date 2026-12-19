@@ -85,7 +85,12 @@ export interface CanvasTraceWalk {
     seedModelOf: (urn: string) => LensWalkModel | null
 }
 
-export function useCanvasTraceWalk(provider: GraphDataProvider | null): CanvasTraceWalk {
+export interface CanvasTraceWalkOptions {
+    /** Which canvas traces, as telemetry records it. */
+    surface?: 'context-view' | 'graph-board'
+}
+
+export function useCanvasTraceWalk(provider: GraphDataProvider | null, { surface = 'context-view' }: CanvasTraceWalkOptions = {}): CanvasTraceWalk {
     const [tracedUrns, setTracedUrns] = useState<readonly string[]>(EMPTY_SEEDS)
     const tracedUrn = tracedUrns[0] ?? null
     // Counts presses of Trace, not focals. Re-tracing the focal already on
@@ -193,9 +198,9 @@ export function useCanvasTraceWalk(provider: GraphDataProvider | null): CanvasTr
             upstream: model.upstreamUrns.size,
             downstream: model.downstreamUrns.size,
             truncated: model.truncated,
-            surface: 'context-view',
+            surface,
         })
-    }, [tracedUrn, phase, walkEntry, attempt])
+    }, [tracedUrn, phase, walkEntry, attempt, surface])
 
     const exit = useCallback(() => setTracedUrns(EMPTY_SEEDS), [])
 

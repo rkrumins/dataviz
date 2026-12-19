@@ -14,7 +14,11 @@ chunk, so the same score has to be a Cypher expression over ``n``:
 * ceilings — ``_tier_ceiling``, applied here at build time;
 * a ``target='any'`` leaf that none of the row's fields explains still
   scores the unattributed floor (``_UNATTRIBUTED_MATCH_SCORE``), exactly as
-  a projected row does.
+  a projected row does;
+* a search by words ranks on the words the helpers keep of the name
+  (``gxAlt``) with ``_words_hit``'s tiers — they are the words looked for,
+  begin with them, hold each as a whole word, or hold a word each starts —
+  and, matched by Contains where the helpers aren't trusted, adds nothing.
 
 The fields are the ones a projected row carries (``_hit_projection``): the
 name columns, description, tags, and the properties the query names. One
@@ -49,7 +53,14 @@ from backend.app.providers.falkordb_deep_search import (
 )
 from backend.app.providers.falkordb_typed_ops import text_of
 from backend.app.services.native_query.parse_cost import once
-from backend.common.models.search import GroupPredicate, PropertyPredicate, SearchQuery
+from backend.app.services.versioning.falkor_indexes import WORDS_FIELD
+from backend.common.models.search import (
+    GroupPredicate,
+    PropertyPredicate,
+    SearchQuery,
+    TextPredicate,
+)
+from backend.common.name_words import query_words
 from backend.common.search_semantics import fold_case
 
 
@@ -76,16 +87,22 @@ def _string_only(col: str) -> str:
 
 def score_expr(
     query: SearchQuery, *, name_key: Optional[str] = None,
-    reserved_keys: frozenset = frozenset(),
+    reserved_keys: frozenset = frozenset(), words_by: Optional[str] = None,
 ) -> Optional[Tuple[str, Dict[str, Any]]]:
     """``(expression, parameters)`` scoring a node the way ``_score_hit``
-    scores a projected row, or None when the query has no text to score."""
+    scores a projected row, or None when the query has no text to score.
+    ``words_by``: how its searches by words are answered (``_Compiler``)."""
     b = _Builder()
     property_keys = _projected_property_keys(query, reserved_keys)
     certain = _certain_leaves(query.predicate)
     leaves: List[str] = []
     constant = 0.0
     for _index, pred in _collect_text_leaves(query.predicate):
+        if isinstance(pred, TextPredicate) and pred.match == "fulltext":
+            words = query_words(pred.value)
+            if words_by == "words" and words:
+                leaves.append(b.words_term(words, _FIELD_WEIGHTS["displayName"]))
+            continue
         needles, mode = _leaf_needles(pred)
         if not needles:
             continue
@@ -255,6 +272,20 @@ class _Builder:
             for t in _MODE_TIERS.get(mode, ("exact",))
         )
         return f"[{h} IN [{haystack}] | CASE {branches} ELSE 0.0 END + 0.0][0]"
+
+    def words_term(self, words: List[str], weight: float) -> str:
+        """A search by words' tier × ``weight`` on the words the helpers keep of the name
+        (``gxAlt``: each once, a space between them), ``_words_hit``'s tiers in order."""
+        full, each = self.bind(" ".join(words)), self.bind(list(words))
+        t, x, y = self.var("t"), self.var("w"), self.var("w")
+        tiers = (
+            (f"{t} = {full}", _TIER_EXACT),
+            (f"{t} STARTS WITH {full}", _TIER_PREFIX),
+            (f"all({x} IN {each} WHERE (' ' + {t} + ' ') CONTAINS (' ' + {x} + ' '))", _TIER_WORD),
+            (f"all({y} IN {each} WHERE (' ' + {t}) CONTAINS (' ' + {y}))", _TIER_SUBSTRING),
+        )
+        branches = " ".join(f"WHEN {test} THEN {float(tier * weight)}" for test, tier in tiers)
+        return f"[{t} IN [coalesce(n.{WORDS_FIELD}, '')] | CASE {branches} ELSE 0.0 END + 0.0][0]"
 
     def _word(self, h: str, needle: str) -> str:
         """Some occurrence of the needle follows a non-word character.

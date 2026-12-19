@@ -343,6 +343,24 @@ class TestSemantics:
             [("q", P(rel("downstream", IS("z"), minHops=2, maxHops=3)))], ["x", "y", "z"])
         assert answer["matches"]["q"] == ["y"]
 
+    async def test_a_containment_route_passes_no_entity_twice(self):
+        """x ⇄ y, x ⊃ z: z is one level below x, never three (x → y → x → z) —
+        so x is no ancestor of z's from level 2, and holds it from level 2
+        only by way of y."""
+        stub = StubDeepSearchProvider(
+            nodes=[{"urn": u, "entityType": "folder", "displayName": u} for u in "xyz"],
+            edges=[{"source": a, "target": b, "type": "CONTAINS"}
+                   for a, b in (("x", "y"), ("y", "x"), ("x", "z"))])
+
+        async def matching(raw):
+            answer = await stub.deep_search_membership(
+                SimpleNamespace(root_urns=None, entity_types=None), [("q", P(raw))], ["x", "y", "z"])
+            return sorted(answer["matches"]["q"])
+        assert await matching(rel("ancestor", IS("x"), minHops=2, maxHops=3)) == []
+        assert await matching(rel("descendant", IS("z"), minHops=2, maxHops=3)) == ["y"]
+        # From level 1, as before: a shorter route reaches whatever a longer one does.
+        assert await matching(rel("ancestor", IS("x"), maxHops=3)) == ["y", "z"]
+
     async def test_counts_are_of_distinct_entities(self):
         """d1 reaches d4 two ways; it counts once."""
         assert "d1" in await _matching(rel("downstream", maxHops=2,
@@ -471,6 +489,21 @@ class TestCompiler:
             "AND ID(anchor) <> ID(n) WITH DISTINCT n")
         assert params == {"_whUrns0": ["ds"], "_whUrns1": ["ds"]}
 
+    def test_lineage_from_two_levels_inside_named_entities_climbs_no_entity_twice(self):
+        c = _compiler()
+        c.compile(P(rel("upstream", OR(IS("ds"), rel("ancestor", IS("ds"), minHops=2)), maxHops=3)))
+        fragment, _, _ = _build_within_hops_continuation(c.hoisted_within_hops, 0)
+        assert ("(_whG0.urn IN $_whUrns1 AND length(_whC0) >= 2 AND length(_whC0) <= 20 AND "
+                "size(nodes(_whC0)) = size(reduce(_xs_whc0_1 = [], _xm_whc0_1 IN nodes(_whC0) | ") in fragment
+        # The entity itself (level 0) is tested as before.
+        assert "(_whG0.urn IN $_whUrns0 AND length(_whC0) >= 0 AND length(_whC0) <= 0)" in fragment
+        # Above named entities, from level 2, the chain down passes none twice either.
+        c = _compiler()
+        c.compile(P(rel("upstream", OR(IS("x"), rel("descendant", IS("x"), minHops=2)), maxHops=3)))
+        fragment, _, _ = _build_within_hops_continuation(c.hoisted_within_hops, 0)
+        assert ("[_whQ0_1 = (anchor)-[:CONTAINS*2..20]->(_whX0_1) WHERE _whX0_1.urn IN $_whUrns1 AND "
+                "size(nodes(_whQ0_1)) = size(reduce(") in fragment
+
     def test_inside_needs_the_containment_edges(self):
         c = _Compiler(lineage_edge_types={"FLOWS_TO"}, containment_edge_types=None)
         with pytest.raises(CompileError, match="containment edge types"):
@@ -482,6 +515,24 @@ class TestCompiler:
         assert c.tail[0].startswith(
             "ANY(_xb0 IN [_xp0 = (n)-[:FLOWS_TO*2..3]->(_xr0) WHERE ID(_xr0) <> ID(n) AND "
             "size(nodes(_xp0)) = size(reduce(_xs0 = [], _xm0 IN nodes(_xp0) | ")
+
+    def test_past_level_one_a_containment_route_passes_no_entity_twice(self):
+        """FalkorDB follows trails: a route never takes a relationship twice
+        but may pass an entity again, so a loop would bring one in."""
+        c = _compiler()
+        c.compile(P(rel("descendant", TYPE("dataset"), minHops=2, maxHops=3)))
+        assert c.tail[0].startswith(
+            "ANY(_xb0 IN [_xp0 = (n)-[:CONTAINS*2..3]->(_xr0) WHERE ID(_xr0) <> ID(n) AND "
+            "size(nodes(_xp0)) = size(reduce(_xs0 = [], _xm0 IN nodes(_xp0) | ")
+        c = _compiler()
+        c.compile(P(rel("ancestor", IS("sales"), minHops=2, maxHops=3)))
+        assert c.tail[0].startswith(
+            "ANY(_xb0 IN [_xp0 = (n)<-[:CONTAINS*2..3]-(_xr0) WHERE ID(_xr0) <> ID(n) AND "
+            "size(nodes(_xp0)) = size(reduce(_xs0 = [], _xm0 IN nodes(_xp0) | ")
+        # From level 1 a shorter route reaches whatever a longer one does: no check.
+        c = _compiler()
+        c.compile(P(rel("descendant", TYPE("dataset"), maxHops=3)))
+        assert "size(nodes(" not in c.tail[0]
 
     def test_containment_naming_its_far_end_clamps_and_keeps_the_exact_test(self):
         c = _compiler()
@@ -751,6 +802,17 @@ class TestAboveX:
         walks = [cy for cy, _ in seen if "collect(ID(_a))" in cy]
         assert "MATCH (_a)-[:CONTAINS*1..20]->(_w)" in walks[0]
         assert "MATCH (_w)-[:CONTAINS*1..1]->(_a)" in walks[1]
+
+    async def test_from_level_2_the_walk_from_them_passes_no_entity_twice(self):
+        from backend.app.providers.falkordb_search import plan as plan_mod
+        seen = []
+        entry = {"groups": [{"urns": ["x"], "lo": 2, "hi": 20},
+                            {"urns": ["x"], "lo": 2, "hi": 20, "up": True}], "containment": ["CONTAINS"]}
+        await plan_mod._anchor_ids(self._run(seen), ["Column"], entry)
+        walks = [cy for cy, _ in seen if "collect(ID(_a))" in cy]
+        assert ("MATCH _ap = (_w)-[:CONTAINS*2..20]->(_a) WHERE size(nodes(_ap)) = "
+                "size(reduce(_xs_ap = [], ") in walks[0]
+        assert "MATCH _ap = (_a)-[:CONTAINS*2..20]->(_w) WHERE size(nodes(_ap)) = " in walks[1]
 
     async def test_a_search_naming_x_and_its_family_starts_from_them(self):
         from backend.app.providers.falkordb_search import plan as plan_mod

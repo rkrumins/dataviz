@@ -260,3 +260,25 @@ describe("searchStore — a Connections search's edges, for the canvas", () => {
         expect(useSearchStore.getState().matchedEdges).toEqual([])
     })
 })
+
+
+describe('searchStore.addMatches — matches found outside the pages', () => {
+    it('marks them beside the page’s, keeps the counts, and goes with the next result', () => {
+        const s = () => useSearchStore.getState()
+        s().setResult({
+            viewId: 'view-1', matchUrns: ['hit-1'],
+            ancestorCounts: [{ urn: 'A', count: 3, breakdown: new Map([['table', 3]]) }], queryHash: 'q1',
+        })
+        const counts = s().ancestorMatchCounts
+        s().addMatches(['hit-2', 'hit-1', 'hit-3'])
+        expect([...s().matchUrnSet]).toEqual(['hit-1', 'hit-2', 'hit-3'])
+        expect(s().orderedMatchUrns).toEqual(['hit-1', 'hit-2', 'hit-3'])
+        expect(s().ancestorMatchCounts).toBe(counts)
+        // Nothing new: nothing changes.
+        const before = s().matchUrnSet
+        s().addMatches(['hit-2'])
+        expect(s().matchUrnSet).toBe(before)
+        s().setResult({ viewId: 'view-1', matchUrns: ['hit-9'], queryHash: 'q2' })
+        expect([...s().matchUrnSet]).toEqual(['hit-9'])
+    })
+})

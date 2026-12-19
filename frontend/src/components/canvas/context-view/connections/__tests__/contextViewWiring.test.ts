@@ -15,6 +15,8 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(resolve(__dirname, '../../ContextViewCanvas.tsx'), 'utf8')
+// The canvas's data banners, which the Graph board shows too.
+const banners = readFileSync(resolve(__dirname, '../../CanvasDataBanners.tsx'), 'utf8')
 
 describe('the Connections panel is wired into the Context View', () => {
   it('the Context View mounts ConnectionsPanel and no longer mounts EdgeLegend', () => {
@@ -108,18 +110,22 @@ describe('the Context View canvas names the kind of thing it is counting', () =>
 
   it('the raw edge fetch says "relationships" — it carries structural edges too', () => {
     expect(source).toContain("'Loading relationships…'")
-    expect(source).toContain('Some relationships could not be loaded')
-    expect(source).toContain('Showing the largest relationships')
-    expect(source).not.toContain("'Loading connections…'")
-    expect(source).not.toContain('Some connections could not be loaded')
-    expect(source).not.toContain('Showing the largest connections')
+    expect(banners).toContain('Some relationships could not be loaded')
+    expect(banners).toContain('Showing the largest relationships')
+    for (const src of [source, banners]) {
+      expect(src).not.toContain("'Loading connections…'")
+      expect(src).not.toContain('Some connections could not be loaded')
+      expect(src).not.toContain('Showing the largest connections')
+    }
   })
 
   it('a raw-edge count is never called a flow', () => {
     // The one place the hard boundary could be crossed by accident: these
     // banners sit beside lineage copy and read as if they belonged to it.
-    expect(source).not.toContain('Loading flows…')
-    expect(source).not.toContain('Some flows could not be loaded')
+    for (const src of [source, banners]) {
+      expect(src).not.toContain('Loading flows…')
+      expect(src).not.toContain('Some flows could not be loaded')
+    }
   })
 
   it('the frame pill counts entities, because that is what it counts', () => {
@@ -141,9 +147,9 @@ describe('the Context View canvas names the kind of thing it is counting', () =>
  */
 describe('the edge banner\'s Retry fetches the edges, not the whole view', () => {
   it('refetches the edges, and the missing roll-ups only when those are what failed', () => {
-    const start = source.indexOf('Some relationships could not be loaded')
+    const start = banners.indexOf('Some relationships could not be loaded')
     expect(start).toBeGreaterThan(-1)
-    const block = source.slice(start, source.indexOf('</button>', start))
+    const block = banners.slice(start, banners.indexOf('</button>', start))
     expect(block).toContain('retryEdges()')
     expect(block).toMatch(/if \(aggregationError\) void retryAggregated\(\)/)
     expect(block).not.toContain('retryHydration()')

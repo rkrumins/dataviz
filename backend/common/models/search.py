@@ -1014,8 +1014,10 @@ class SearchScope(_Base):
             "containers."
         ),
     )
+    # Up to 64: a Graph view's search reaches as deep as its board drills (the resolver,
+    # ``view_scope._GRAPH_MAX_DEPTH``); every other view's stays clamped to 20 there.
     max_depth: Optional[int] = Field(
-        12, alias="maxDepth", ge=1, le=20,
+        12, alias="maxDepth", ge=1, le=64,
         description="Clamped to min(client, view.maxDepth) by the resolver.",
     )
     entity_types: Optional[List[str]] = Field(

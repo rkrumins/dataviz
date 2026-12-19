@@ -13,7 +13,9 @@ v1 surface (intentionally bounded)
 ----------------------------------
 **Compiled to Cypher natively** — all in a single WHERE fragment:
     TextPredicate    target=name|qualifiedName|description|tags|property
-                     match=exact|prefix|substring
+                     match=exact|prefix|substring; and match=fulltext, a
+                     search by words in names, where the engine says how
+                     it is answered (``words_by``, ``_visit_words``)
     PropertyPredicate every search_semantics operator, typed
                      (falkordb_typed_ops.compile_comparison)
     TagPredicate     has|hasAll|hasAny|notHas  (JSON-substring on n.tags)
@@ -31,7 +33,7 @@ v1 surface (intentionally bounded)
     by='entityType'   (hit's own type — cheap, no traversal)
 
 **Deferred to a follow-up** (raise :class:`CompileError` with a clear msg):
-    TextPredicate target='any' / match='fulltext' / match='regex'
+    TextPredicate target='any' / match='regex'
         — need the n.searchableTextLower field + fulltext index that
         aren't created yet.
     WithinHopsPredicate
@@ -81,6 +83,7 @@ from backend.app.providers.falkordb_typed_ops import compile_comparison, compile
 from backend.app.services.deep_search import CompileError, get_deep_search_settings
 from backend.app.services.deep_search.edge_types import spell_edge_types
 from backend.app.services.native_query.parse_cost import grouped, negated, operand
+from backend.app.services.versioning.falkor_indexes import WORDS_FIELD
 from backend.common.adapters.circuit import ProviderBusy, ProviderTimeout, ProviderUnavailable
 from backend.common.derived_artifacts import is_derived_edge_type, is_derived_label
 from backend.common.edge_properties import (
@@ -90,6 +93,7 @@ from backend.common.edge_properties import (
     key_needle,
     value_texts,
 )
+from backend.common.name_words import name_word_spans, query_words, starts_words, words_refusal
 from backend.common.search_semantics import (
     POSITIVE_OF,
     SemanticsError,
@@ -303,6 +307,13 @@ class _Compiler:
         # How far below a container "inside" reaches when it names no
         # depth: the search scope's (``compile``), as a hoisted one does.
         self.scope_depth = 12
+        # How a search by words (``match='fulltext'``) is answered: ``words``
+        # on the words of each name the board's helpers keep (``gxAlt``), where
+        # the key's stamp trusts them; ``contains`` — where it doesn't — each
+        # word looked for anywhere in the name. None where only a search's own
+        # results answer it (a rule and its counts, a Connections search, a
+        # path, the capped engine): refused.
+        self.words_by: Optional[str] = None
 
     def _next(self) -> str:
         n = self._param_counter
@@ -464,10 +475,7 @@ class _Compiler:
 
     def _visit_text(self, t) -> str:
         if t.match == "fulltext":
-            raise CompileError(
-                "fulltext search is not enabled in v1 — use "
-                "match='substring', 'prefix', or 'exact'"
-            )
+            return self._visit_words(t)
         if t.match == "regex":
             raise CompileError(
                 "text match='regex' is opt-in and not enabled in v1."
@@ -561,6 +569,34 @@ class _Compiler:
         # Multi-field OR — wrap in parens so it composes inside an AND.
         clauses = [f"{wrap_col(c)} {op} ${pn}" for c in cols]
         return "(" + " OR ".join(clauses) + ")"
+
+    def _visit_words(self, t) -> str:
+        """A search by words: every word of the value (``query_words``)
+        starts a word of the entity's own name. ``words``: tested on the words
+        the board's helpers keep of it (``gxAlt``, ``name_words`` of its
+        ``displayName``), in the statement itself, so the answer and its count
+        are exact. Each label's full-text index on those words isn't asked:
+        it can leave matches out and not say so (S0_FINDINGS §18).
+        ``contains``: each word anywhere in the name, which finds every name
+        ``words`` would and some more. A value with no words matches
+        nothing."""
+        if self.words_by is None:
+            raise CompileError(
+                "A search by words (match='fulltext') is answered in a search's own results "
+                "only — not in a rule, its counts, a Connections search or a path. Use "
+                "match='substring', 'prefix' or 'exact' there.")
+        refusal = words_refusal(t.target, t.case_sensitive)
+        if refusal:
+            raise CompileError(refusal)
+        words = query_words(t.value)
+        if not words:
+            return "false"
+        pn, x = self._next(), f"_wq{self._name()}"
+        self.params[pn] = words
+        v = self._var
+        if self.words_by == "contains":
+            return f"all({x} IN ${pn} WHERE toLower(toString({v}.displayName)) CONTAINS {x})"
+        return f"all({x} IN ${pn} WHERE (' ' + coalesce({v}.{WORDS_FIELD}, '')) CONTAINS (' ' + {x}))"
 
     def _visit_property(self, p) -> str:
         if p.value_key:
@@ -1053,11 +1089,12 @@ class _Compiler:
         left, right = _AXIS_ARROWS[p.axis]
         pattern = f"({v}){left}[:{rel}{steps}]{right}({r})"
         where = [f"ID({r}) <> ID({v})"]
-        # A route never passes an entity twice. FalkorDB already never walks
-        # on from one it has visited, but a route may end on one; that adds
-        # no relative while the range starts at one hop (a shorter route
+        # A route never passes an entity twice, along lineage or down and up
+        # the tree alike: FalkorDB follows trails — never a relationship
+        # twice, but an entity again — so a loop could bring one in. That
+        # adds no relative while the range starts at one hop (a shorter route
         # reaches it), and a wrong one past it.
-        simple = p.axis in LINEAGE_AXES and lo > 1
+        simple = lo > 1
         if p.edge is not None or simple:
             pattern = f"_xp{k} = {pattern}"
         if simple:
@@ -2054,8 +2091,13 @@ def within_hops_parts(
                     k = f"{idx}_{j}"
                     chain = (f"(anchor)-[:{crel}*{max(1, lo)}..{hi}]->(_whX{k})" if g.get("up")
                              else f"(anchor)<-[:{crel}*{max(1, lo)}..{hi}]-(_whX{k})")
-                    one.append(f"ANY(_whB{k} IN [{chain} WHERE {_ident_match(ident, f'_whX{k}', p)} | true] "
-                               f"WHERE _whB{k})")
+                    test = _ident_match(ident, f'_whX{k}', p)
+                    # From level 2, a chain that passes no entity twice (a
+                    # loop would bring one in).
+                    if lo > 1:
+                        chain = f"_whQ{k} = {chain}"
+                        test += f" AND {_distinct_nodes(f'_whQ{k}', f'_whq{k}')}"
+                    one.append(f"ANY(_whB{k} IN [{chain} WHERE {test} | true] WHERE _whB{k})")
                 tests.append(" OR ".join(one))
             where = (" WHERE " + " AND ".join(conds)) if conds else ""
             parts.append(
@@ -2067,12 +2109,15 @@ def within_hops_parts(
             crel = "|".join(_sanitize_label(t) for t in entry.get("containment") or ())
             top = max(int(g["hi"]) for g in groups)
             alts: List[str] = []
-            for g in groups:
+            for j, g in enumerate(groups):
                 p = f"_whUrns{pid}"
                 pid += 1
                 params[p] = list(g["urns"])
+                # From level 2, a chain up that passes no entity twice.
+                once = (f" AND {_distinct_nodes(f'_whC{idx}', f'_whc{idx}_{j}')}"
+                        if int(g["lo"]) > 1 else "")
                 alts.append(f"({_ident_match(ident, f'_whG{idx}', p)} AND length(_whC{idx}) >= {int(g['lo'])} "
-                            f"AND length(_whC{idx}) <= {int(g['hi'])})")
+                            f"AND length(_whC{idx}) <= {int(g['hi'])}{once})")
             parts.append(
                 f"MATCH {pattern} MATCH _whC{idx} = (anchor)<-[:{crel}*0..{top}]-(_whG{idx}) "
                 f"WHERE " + " AND ".join(["(" + " OR ".join(alts) + ")"] + conds)
@@ -2324,7 +2369,8 @@ KEY_COMPARISON_NOTE = ("Comparing one property with another reads the values the
                        "natively; a value kept as JSON text (propertiesRaw) isn't compared.")
 
 
-def explain_deep_search(provider, query: SearchQuery) -> Dict[str, Any]:
+def explain_deep_search(provider, query: SearchQuery,
+                        words_by: Optional[str] = None) -> Dict[str, Any]:
     """Return the compiled Cypher + bound parameters without executing.
 
     Mirrors `execute_deep_search`'s pipeline up to the point of
@@ -2347,6 +2393,11 @@ def explain_deep_search(provider, query: SearchQuery) -> Dict[str, Any]:
     Aggregation queries get the same prefix; their per-spec
     continuation isn't materialised here (would be ~one extra line
     per AggregationSpec — left to caller's understanding).
+
+    ``words_by``: how the key's searches answer a search by words
+    (``falkordb_search.engine.words_by``) — where the uncapped engine runs
+    the search, as a search's own results are; None refuses it, as the capped
+    engine does (and so a path search).
     """
     if query.predicate.kind == "edges":
         from backend.app.providers.falkordb_search.edges import explain_edges
@@ -2358,6 +2409,9 @@ def explain_deep_search(provider, query: SearchQuery) -> Dict[str, Any]:
     # The statement to read and copy tests each candidate itself, a relationship
     # traced from its far end too; the engine's walk is said in a note.
     compiler.trace_beyond = None
+    # A path search runs on the capped engine (``execute_deep_search``) too.
+    path = any(m.kind == "path" for m in _conjuncts(query.predicate))
+    compiler.words_by = words_by if _s.engine == "v2" and not path else None
     if any(m.kind == "related" and traced_from_far_end(m, _s.relation_max_hops)
            for m in _conjuncts(query.predicate)):
         notes.append(
@@ -2367,6 +2421,10 @@ def explain_deep_search(provider, query: SearchQuery) -> Dict[str, Any]:
             "slow on a large graph.")
     where_fragment = compiler.compile(query.predicate, scope_depth=query.scope.max_depth)
     base_params: Dict[str, Any] = dict(compiler.params)
+    if compiler.words_by == "contains":
+        from backend.app.providers.falkordb_search.plan import WORDS_BY_CONTAINS_NOTE, _by_words
+        if _by_words(query.predicate):
+            notes.append(WORDS_BY_CONTAINS_NOTE)
 
     # Collect the URN sets to apply as scope continuations. Each set
     # becomes its own MATCH clause in the chain — Cypher AND's them
@@ -4407,6 +4465,18 @@ def _score_hit(
     best: Dict[str, Tuple[float, str, int, int]] = {}
 
     for index, pred in leaves:
+        if isinstance(pred, TextPredicate) and pred.match == "fulltext":
+            words = _words_hit(node, pred)
+            if words is None:
+                continue
+            field_score, position, length = words
+            matched.append(index)
+            score = max(score, field_score)
+            if want_highlights:
+                previous = best.get("displayName")
+                if previous is None or field_score > previous[0]:
+                    best["displayName"] = (field_score, node.display_name, position, length)
+            continue
         needles, mode = _leaf_needles(pred)
         if not needles:
             continue
@@ -4443,6 +4513,44 @@ def _score_hit(
         in sorted(best.items(), key=lambda kv: (-kv[1][0], kv[0]))
     ]
     return score, matched, highlights
+
+
+def _words_hit(node, pred) -> Optional[Tuple[float, int, int]]:
+    """A search by words on one hit: its score on the entity's own name, and
+    where in the name the first word it looked for sits — ``(score,
+    position, length)`` — or None when the name doesn't hold its words.
+
+    The tiers are ``relevance``'s on the words the helpers keep (``gxAlt``):
+    the name's words are the words looked for (exact), begin with them
+    (prefix), hold each as a whole word (word), or hold a word each starts
+    (substring). A name matched where the helpers are not trusted — each word
+    anywhere in it — is at the substring tier."""
+    name = node.display_name
+    wanted = query_words(pred.value)
+    if not isinstance(name, str) or not name or not wanted:
+        return None
+    spans = name_word_spans(name)
+    words = [name[a:b].lower() for a, b in spans]
+    first = wanted[0]
+    if starts_words(words, wanted):
+        distinct = list(dict.fromkeys(words))
+        if distinct == wanted:
+            tier = _TIER_EXACT
+        elif " ".join(distinct).startswith(" ".join(wanted)):
+            tier = _TIER_PREFIX
+        elif all(w in words for w in wanted):
+            tier = _TIER_WORD
+        else:
+            tier = _TIER_SUBSTRING
+        a, b = next(spans[i] for i, w in enumerate(words) if w.startswith(first))
+        return tier * _FIELD_WEIGHTS["displayName"], a, min(b - a, len(first))
+    lowered = name.lower()
+    if not all(w in lowered for w in wanted):
+        return None
+    # Where lower-casing changed the name's length an offset in one isn't one in the other.
+    same = len(lowered) == len(name)
+    return (_TIER_SUBSTRING * _FIELD_WEIGHTS["displayName"],
+            lowered.index(first) if same else 0, len(first) if same else 0)
 
 
 # The columns every candidate needs, whatever the predicate asks. They are

@@ -36,6 +36,7 @@ export type TelemetryType =
   | 'version.published'
   | 'ontology.published'
   | 'app.section'
+  | 'client.error'
 
 const ENDPOINT = '/api/v1/telemetry/events'
 

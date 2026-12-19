@@ -66,13 +66,32 @@ flowchart LR
 
 | Layout type | Canvas | Label on screen |
 |---|---|---|
-| `graph` (and the legacy `layered-lineage`) | `GraphCanvas` | **Graph** |
+| `graph` (and the legacy `layered-lineage`) | `GraphCanvas`, or `GraphExplorerCanvas` where the preview switch `graphExplorerEnabled` is on | **Graph** |
 | `hierarchy`, `tree` | `HierarchyCanvas` | **Hierarchy** |
 | `reference` | `ContextViewCanvas` (exported as `ReferenceModelCanvas`) | **Context View** |
 
 Every entity type renders through one schema-driven node component, `components/canvas/nodes/GenericNode.tsx`, styled from the semantic layer — see [ADR-009](/docs/decisions#adr-009-schema-driven-frontend-rendering).
 
 On the Graph canvas, layout runs with ELK.js in `hooks/useElkLayout.ts`. It runs on the browser's main thread — asynchronously and debounced, but not in a Web Worker — because ELK's worker build does not load under Vite's ESM bundling. The Context View lays out its own layer columns.
+
+### The new Graph canvas (preview)
+
+`components/canvas/graph/` holds the rebuilt Graph canvas, which `CanvasRouter` mounts for Graph views while `graphExplorerEnabled` is on (the reader's guide is [The New Graph Canvas](/guide/graph-board)). It opens on the top level and opens each entity in place. Its layout is its own, pure and synchronous, with no ELK: a change lays out again only the containers it touched. Hover, selection and search marks never rebuild the node array; they reach cards through small per-board stores.
+
+| Folder or file | What it holds |
+|---|---|
+| `GraphExplorerCanvas.tsx` | The canvas: what is loaded, the explorer state, every action, and the chrome around the board |
+| `GraphBoard.tsx`, `toFlow.ts`, `motion.ts` | React Flow, the zoom bands, and the glides between layouts |
+| `model/` | Pure: what is drawn (`visibleModel.ts`), which lines and where they end (`lines.ts`), going to an entity (`reveal.ts`), the overview |
+| `layout/` | Pure: Islands (`board.ts`, `arrange.ts`), Flow (`flow.ts`), Tree, and `geometryCheck.ts`, the no-overlap check the tests and the harness share |
+| `nodes/`, `lines/` | Cards, islands, sections, a table's rows, tiles and decks; the line layer and Tree's branches |
+| `navigator/` | The structure panel and its Types tab |
+| `chrome/` | The toolbar's lead, the zoom, legend, map, overview and keyboard shortcuts |
+| `state/` | The explorer store (one per mount), each reader's saved arrangement (`arrangement.ts`), and the per-board stores |
+| `trace/`, `edit/`, `a11y/` | Trace on the board, edits in a draft, and the keyboard and screen-reader model |
+| `BoardErrorBoundary.tsx` | Its own fallback, and the `client.error` report |
+
+Its first load is a branch of `hooks/useGraphHydration.ts` (the top level only), and its visual and scale checks are `npm run harness:graph` and `npm run harness:graph:scale` ([Testing and CI](/docs/testing-and-ci)).
 
 ## Talking to the backend
 

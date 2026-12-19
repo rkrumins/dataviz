@@ -377,6 +377,51 @@ async def test_telemetry_summary_ignores_view_opens(db_session):
     assert data["totalEvents"] == 3
 
 
+async def test_telemetry_summary_counts_client_errors_on_their_own(db_session):
+    """Board errors are grouped by where and what broke, and leave the docs totals alone."""
+    from backend.app.db.repositories import product_event_repo
+
+    def err(i, name, message, surface="graph-board"):
+        return ProductEventORM(
+            id=f"pe_err_{i}", event_type="client.error", actor_id=f"usr_{i}",
+            payload=json.dumps({"surface": surface, "name": name, "message": message}),
+            created_at=_iso(1))
+
+    db_session.add_all([
+        ProductEventORM(id="pe_yes", event_type="docs.feedback", actor_id="usr_old",
+                        payload=json.dumps({"vote": "yes", "pageKey": "docs:intro"}),
+                        created_at=_iso(1)),
+        err(1, "TypeError", "x is undefined"),
+        err(2, "TypeError", "x is undefined"),
+        err(3, "TypeError", "x is undefined"),
+        err(4, "ChunkLoadError", "Loading chunk 12 failed"),
+        err(5, "Error", "boom", surface="elsewhere"),
+        # Older than the window: never counted.
+        ProductEventORM(id="pe_err_old", event_type="client.error", actor_id="usr_9",
+                        payload=json.dumps({"surface": "graph-board", "name": "Error",
+                                            "message": "old"}),
+                        created_at=_iso(30)),
+    ])
+    await db_session.commit()
+
+    data = await product_event_repo.summary(db_session, since_iso=_iso(7))
+    assert data["clientErrors"] == {
+        "total": 5,
+        "bySurface": [{"surface": "graph-board", "count": 4},
+                      {"surface": "elsewhere", "count": 1}],
+        "top": [
+            {"surface": "graph-board", "name": "TypeError", "message": "x is undefined",
+             "count": 3},
+            {"surface": "elsewhere", "name": "Error", "message": "boom", "count": 1},
+            {"surface": "graph-board", "name": "ChunkLoadError",
+             "message": "Loading chunk 12 failed", "count": 1},
+        ],
+    }
+    # The panel's "events total" is still the docs and tour signals.
+    assert data["totalEvents"] == 1
+    assert data["helpful"]["total"] == 1
+
+
 # ── Custom date ranges ──────────────────────────────────────────────
 
 def test_custom_range_treats_both_bounds_as_inclusive():

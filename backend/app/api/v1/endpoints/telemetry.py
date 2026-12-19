@@ -7,7 +7,8 @@ Two routers:
     localStorage-only vote.
   * ``admin_router`` — ``GET /api/v1/admin/telemetry/summary``: gated
     ``system:audit:read``; returns helpful-vote totals, the top zero-result
-    searches (content gaps), and the tour funnel.
+    searches (content gaps), the tour funnel, and client errors by where and
+    what broke.
 """
 from __future__ import annotations
 
@@ -75,6 +76,11 @@ ALLOWED_EVENT_TYPES = frozenset(
         # of it — not per page, per SECTION — so People analytics can say
         # where a person spends their time, not only which views they open.
         "app.section",
+        # Did something break? One row when a part of the app that reports
+        # its errors (the new Graph canvas) falls over: which part, the
+        # error's name, and its message with ids and addresses taken out — a
+        # few at most per page load. The Admin telemetry summary counts them.
+        "client.error",
     }
 )
 

@@ -196,7 +196,7 @@ secrets:
 stores:
   falkordb:
     enabled: false
-    image: falkordb/falkordb:v4.18.11
+    image: falkordb/falkordb:v4.22.6
     # QUERY_MEM_CAPACITY is charged PER CONCURRENT QUERY, on top of
     # maxmemory, inside limits.memory — the three share one budget:
     #   limits.memory >= 1.25*maxmemory + concurrent*1.3*QUERY_MEM_CAPACITY + 256Mi

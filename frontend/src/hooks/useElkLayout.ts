@@ -327,7 +327,9 @@ export function useElkLayout(options: UseElkLayoutOptions = {}): UseElkLayoutRes
     const { onLayoutComplete } = options
 
     const [isLayouting, setIsLayoutingLocal] = useState(false)
-    const layoutInProgress = useRef(false)
+    // Layouts still running. Each call lays out ITS nodes: handing a call back its input while
+    // another ran left a newer visible set unpositioned (stacked at the origin).
+    const layoutsInFlight = useRef(0)
 
     const {
         config,
@@ -350,13 +352,7 @@ export function useElkLayout(options: UseElkLayoutOptions = {}): UseElkLayoutRes
                 return nodes
             }
 
-            // Prevent concurrent layouts
-            if (layoutInProgress.current) {
-                console.log('[ELK] Layout already in progress, skipping')
-                return nodes
-            }
-
-            layoutInProgress.current = true
+            layoutsInFlight.current += 1
             setIsLayoutingLocal(true)
             setLayouting(true)
 
@@ -418,9 +414,11 @@ export function useElkLayout(options: UseElkLayoutOptions = {}): UseElkLayoutRes
                 console.error('[ELK] Layout error:', error)
                 return nodes
             } finally {
-                layoutInProgress.current = false
-                setIsLayoutingLocal(false)
-                setLayouting(false)
+                layoutsInFlight.current -= 1
+                if (layoutsInFlight.current === 0) {
+                    setIsLayoutingLocal(false)
+                    setLayouting(false)
+                }
             }
         },
         [config, setLayouting, onLayoutComplete]

@@ -14,6 +14,7 @@
  * so and offers the one action that helps.
  */
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { isChunkLoadError } from '@/lib/chunkLoadError'
 
 interface Props {
     children: ReactNode
@@ -21,21 +22,6 @@ interface Props {
 
 interface State {
     error: Error | null
-}
-
-/**
- * A rejected dynamic import, as reported by each engine. Matched on the
- * message because there is no error type to check: the browsers throw a
- * plain `TypeError`.
- */
-function isChunkLoadError(error: Error): boolean {
-    const text = `${error.name}: ${error.message}`
-    return (
-        /dynamically imported module/i.test(text)
-        || /Loading chunk \d+ failed/i.test(text)
-        || /Importing a module script failed/i.test(text)
-        || /ChunkLoadError/i.test(text)
-    )
 }
 
 export class RouteErrorBoundary extends Component<Props, State> {

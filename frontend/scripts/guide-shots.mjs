@@ -21,7 +21,9 @@
  * also need VIEWER_EMAIL / VIEWER_PASSWORD there: a workspace viewer.
  * `versioning-change-control-enable` turns version control on, so it works
  * once per data source; `troubleshooting-state-card` answers graph reads with
- * 504 in this browser only, for that shot only.
+ * 504 in this browser only, for that shot only. The `graph-board-*` shots
+ * need **The new Graph canvas** switched on, and a Graph view of the same
+ * data named GRAPH_VIEW.
  */
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -40,6 +42,7 @@ const EDIT_ENTITY = 'fact_orders'
 const REVIEW_TITLE = 'Document the recognised revenue fact table'
 const WORKSPACE = 'Enterprise Data Platform'
 const UNVERSIONED_VIEW = 'Campaign Attribution Pipeline' // its data source is not under version control yet
+const GRAPH_VIEW = 'Enterprise Data Map' // a Graph view, for the new Graph canvas
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -148,6 +151,85 @@ async function openCanvas(ctx, select = ENTITY) {
 async function startTrace(ctx) {
   if (!await clickText(ctx.evalJs, 'Trace Lineage', 'main')) throw new Error('no Trace Lineage button')
   await sleep(5000)
+}
+
+/**
+ * Open the Graph view on the new Graph canvas, at its top level: the board an
+ * earlier run left open is forgotten first (each reader's is kept in their
+ * browser).
+ */
+async function openBoard(ctx) {
+  await setSidebar(ctx.evalJs, true)
+  await ctx.evalJs(`for (const k of Object.keys(localStorage)) if (k.startsWith('nx:graph-arrangement:')) localStorage.removeItem(k)
+    return true`)
+  await ctx.goto(`${APP_ORIGIN}/views/${ctx.viewId(GRAPH_VIEW)}`)
+  const deadline = Date.now() + 25_000
+  while (!await ctx.evalJs(`return !!document.querySelector('[data-testid="graph-board"] .react-flow__node')`)) {
+    if (Date.now() > deadline) throw new Error('no new Graph canvas: switch on "The new Graph canvas" first')
+    await sleep(500)
+  }
+  await settle(ctx.evalJs)
+}
+
+/** Rest the pointer where it points at nothing, so no card shows its tools and no tip is open. */
+const restPointer = ({ cdp }) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 720, y: 168 })
+
+/**
+ * Go to the entity as a reader does, through the board's search: everything
+ * above it opens. The search is cleared after, and the entity selected.
+ */
+/** Open containers one after another by their count pills, as a reader does. */
+async function openOnBoard(ctx, names) {
+  for (const name of names) {
+    // Its name holds its count when it has one: "Open Snowflake, 3 items".
+    const sel = ['', ','].map((end) => `[data-testid="graph-board"] button.gx-chevron[aria-label${end ? '^' : ''}="Open ${name}${end}"]`).join(', ')
+    const deadline = Date.now() + 20_000
+    let at = null
+    while (!(at = await ctx.evalJs(`
+      const r = document.querySelector(${JSON.stringify(sel)})?.getBoundingClientRect()
+      return r && r.width > 0 ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null`))) {
+      if (Date.now() > deadline) throw new Error(`no "${name}" to open`)
+      await sleep(500)
+    }
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await ctx.cdp('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+    }
+    await sleep(1500)
+    await settle(ctx.evalJs)
+  }
+  await restPointer(ctx)
+  await settle(ctx.evalJs)
+}
+/** Select an entity from the structure panel, as a reader does: the board brings it into view. */
+async function selectOnBoard(ctx, name = ENTITY) {
+  const at = await ctx.evalJs(`
+    const el = [...document.querySelectorAll('[role="treeitem"][data-row]')]
+      .find((e) => (e.getAttribute('title') ?? '').split(' — ')[0] === ${JSON.stringify(name)})
+    if (!el) return null
+    el.scrollIntoView({ block: 'center' })
+    const r = el.getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`)
+  if (!at) throw new Error(`"${name}" isn't in the structure panel`)
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await ctx.cdp('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+  }
+  await sleep(1500)
+  await restPointer(ctx)
+  await settle(ctx.evalJs)
+}
+async function fitBoard(ctx) {
+  await ctx.evalJs(`document.querySelector('button[aria-label="Fit the board"]')?.click(); return true`)
+  await sleep(1200)
+  await restPointer(ctx)
+}
+
+/** The board's layout switch, by a real pointer: Islands, Flow or Tree. */
+async function layOut(ctx, how) {
+  await pointerClick(ctx, how, '[role="radiogroup"][aria-label="How the board is laid out"]')
+  await restPointer(ctx)
+  await sleep(2500)
+  await settle(ctx.evalJs)
+  await fitBoard(ctx)
 }
 
 /** Enter edit mode on the existing draft (or start one), with GOLD open and nothing left staged. */
@@ -270,6 +352,12 @@ const SHOTS = [
       await sleep(4000)
     },
   },
+  // The new Graph canvas (a preview).
+  { name: 'graph-board-first-screen', async setup(ctx) { await openBoard(ctx) } },
+  { name: 'graph-board-open', async setup(ctx) { await openBoard(ctx); await openOnBoard(ctx, ['Snowflake', 'GOLD']); await fitBoard(ctx) } },
+  { name: 'graph-board-flow', async setup(ctx) { await openBoard(ctx); await openOnBoard(ctx, ['Snowflake', 'GOLD']); await layOut(ctx, 'Flow') } },
+  { name: 'graph-board-tree', async setup(ctx) { await openBoard(ctx); await openOnBoard(ctx, ['Snowflake', 'GOLD']); await layOut(ctx, 'Tree') } },
+  { name: 'graph-board-trace', async setup(ctx) { await openBoard(ctx); await openOnBoard(ctx, ['Snowflake', 'GOLD']); await selectOnBoard(ctx); await startTrace(ctx) } },
   // Builders and reviewers.
   {
     name: 'creating-views-layout-step',

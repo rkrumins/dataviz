@@ -440,7 +440,7 @@ def test_a_rebuild_that_clears_held_changes_hands_the_rollups_to_the_job(monkeyp
         async def rollups_stale(graph_id):
             stale.append(graph_id)
 
-        async def retry(client, graph_id, *, full_seed, cleared=cleared):
+        async def retry(client, graph_id, *, full_seed, name=None, cleared=cleared):
             assert full_seed
             return cleared
 
@@ -467,7 +467,7 @@ def test_a_rebuild_that_resumes_retries_what_its_earlier_passes_held(monkeypatch
         async def query(cypher, params=None, cursor=cursor, **k):
             return SimpleNamespace(result_set=cursor if cypher == projection._CURSOR_READ else [])
 
-        async def retry(client, graph_id, *, full_seed):
+        async def retry(client, graph_id, *, full_seed, name=None):
             retried.append(full_seed)
             return False
 

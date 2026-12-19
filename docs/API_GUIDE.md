@@ -1199,6 +1199,32 @@ see the matches, and the base's name only if they can open it.
    subset's layers to type layers. A data export of a subset view is refused: export its matches
    from its search instead.
 
+### Set a Graph view's default arrangement
+
+**Needs:** edit access to the view (**Views: edit**). Switch: **The new Graph canvas**
+(`graphExplorerEnabled`); while it is off the route answers `403` `feature_disabled`, and a
+stored default is kept.
+
+On the new Graph canvas, each reader's own arrangement of a Graph view is kept in their browser.
+A view's default is what someone who hasn't arranged it opens: the layout, what is open, how much
+of each container shows, cards moved by hand and where the camera sits.
+`PUT /api/v1/views/{id}/arrangement` sets it, and `{"arrangement": null}` clears it:
+
+```bash
+api PUT "/api/v1/views/$VIEW/arrangement" -d '{"arrangement": {
+  "v": 1, "arrangement": "nested",
+  "expanded": ["urn:li:domain:finance"],
+  "windows": {"urn:li:domain:finance": 36}}}'
+api PUT "/api/v1/views/$VIEW/arrangement" -d '{"arrangement": null}'
+```
+
+- `arrangement` is `nested` (Islands), `flow` or `tree`. `expanded`, `scope`, `windows` and
+  `pins` name entities by URN.
+- At most 5,000 entities in each of `expanded`, `windows` and each layout's `pins`; a container shows
+  1 to 10,000 of its children; the whole arrangement is at most 256 KB. Anything else gets `422`.
+- It is written to the published view's `config.layout.graphArrangement` and nothing else in the
+  view changes. A settings save from the view's wizard keeps it. The answer is the view.
+
 ### Integrate single sign-on over a back channel
 
 **For:** the team that owns your organisation's sign-in service.

@@ -132,7 +132,7 @@ question your View answers:
 | If you want to… | Choose | Because |
 | --- | --- | --- |
 | Read a pipeline stage by stage — sources, staging, marts, reports | **Context View** (marked **Recommended**) | Entities are sorted into columns (layers) you define, with lineage drawn between them. It is also the canvas where you [edit data in a draft](/guide/editing-in-a-draft) |
-| Explore how things connect, without a fixed structure | **Graph** | Entities are positioned freely (a force-directed or DAG layout), so relationships stand out |
+| Explore how things connect, without a fixed structure | **Graph** | Entities are positioned freely (a force-directed or DAG layout), so relationships stand out. Where [the new Graph canvas](/guide/graph-board) is on (a preview), the view opens on its top level instead, and each entity opens in place |
 | Browse what contains what — domain, schema, table, column | **Hierarchy** | Entities are nested inside their parents as a tree you expand and collapse |
 
 ![The Create New View wizard on the Layout step: the Graph, Hierarchy and Context View cards (Context View marked Recommended and selected), with the starting templates underneath](/docs-assets/guide/creating-views-layout-step.png)

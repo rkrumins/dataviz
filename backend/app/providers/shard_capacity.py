@@ -40,6 +40,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .falkordb_engine import graph_module_version
+
 logger = logging.getLogger(__name__)
 
 # ── Operator limits: env defaults and the bounds every layer clamps to ──
@@ -217,6 +219,9 @@ class ShardMemory:
     replica_outbuf_hard_bytes: Optional[int] = None
     # The memory limit the pod is killed at — see :func:`container_limit_bytes`.
     container_limit_bytes: Optional[int] = None
+    # The graph module's version (``INFO modules``, ``42206`` for 4.22.6): what
+    # the board may trust of its indexes after a reload (``falkordb_engine``).
+    graph_module_version: Optional[int] = None
 
     @property
     def fork_in_progress(self) -> Optional[str]:
@@ -899,8 +904,9 @@ async def read_shard_memory(
             endpoint, node = await _owner(conn, mode, graph_key, refresh=refresh)
             # "memory" plus "server": the same round trip that says how full
             # the node is says whether it is the same process it was a
-            # minute ago. INFO with two sections is one command.
-            sections = ("memory", "server", "persistence", "replication")
+            # minute ago. INFO with two sections is one command. "modules"
+            # names the graph module's version.
+            sections = ("memory", "server", "persistence", "replication", "modules")
             if node is not None:
                 raw = await conn.execute_command("INFO", *sections, target_nodes=node)
             else:
@@ -930,7 +936,8 @@ async def read_shard_memory(
         "run_id": info.get("run_id") or None,
         "loading": bool(_as_int(info.get("loading"))) if info.get("loading") is not None else None,
     }
-    picture = {**_node_picture(info), **node_cfg}
+    picture = {**_node_picture(info), **node_cfg,
+               "graph_module_version": graph_module_version(raw)}
     if used is None:
         return ShardMemory(endpoint, None, maxmemory, policy, now, "unavailable",
                            "no used_memory in INFO", **limits, **liveness, **picture)
@@ -953,6 +960,25 @@ async def read_query_mem_capacity(
             return await _read_query_mem_capacity(conn, node)
     except Exception as exc:                          # noqa: BLE001 — by contract
         logger.info("QUERY_MEM_CAPACITY for %r unknown: %s", graph_key, exc)
+        return None
+
+
+async def read_resultset_size(
+    db: Any, *, mode: Optional[str], graph_key: str, timeout: float,
+) -> Optional[int]:
+    """The most rows one reply holds (``RESULTSET_SIZE``) on the shard that
+    owns ``graph_key``: FalkorDB cuts a reply there and drops the rest with
+    no error and no marker. None when uncapped (``-1``), unreadable, or the
+    client cannot ask. Never raises."""
+    conn = getattr(db, "connection", None)
+    if conn is None:
+        return None
+    try:
+        async with asyncio.timeout(timeout):
+            _endpoint, node = await _owner(conn, mode, graph_key, refresh=False)
+            return await _read_config_int(conn, node, "RESULTSET_SIZE")
+    except Exception as exc:                          # noqa: BLE001 — by contract
+        logger.info("RESULTSET_SIZE for %r unknown: %s", graph_key, exc)
         return None
 
 

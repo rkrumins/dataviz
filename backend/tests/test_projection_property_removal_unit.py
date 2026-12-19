@@ -210,3 +210,33 @@ async def test_on_a_customers_key_a_failed_read_reports_nothing(_no_waits):
     await _projector()._apply(client, _NODES, _EDGES, [], [], owned=False, prior=names)
     assert not [c for c, _p in client.calls if "AS residue" in c]
     assert [len(client.merges("MERGE (n:Table")), len(client.merges(":FLOWS"))] == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_with_the_boards_helpers_a_failed_reads_writes_keep_them(_no_waits):
+    """On a key whose board helpers the pass keeps (``board_helpers``), the writes a failed read
+    brings keep them as every other write does: the node written to report and written again
+    keeps its counts, its name's words and its parents' generations, and a containment
+    relationship written to report is counted where it is made."""
+    from backend.app.services.versioning.board_helpers import HELPERS, Helpers
+
+    helpers = Helpers.of(["CONTAINS"])
+    edges = [(e, s, t, {"edgeType": "CONTAINS", "properties": {"w": 1}}, "Table", "Table")
+             for e, s, t in (("E", "urn:A", "urn:B"), ("F", "urn:B", "urn:A"))]
+    client = _Reporting({"urn:A": ["lost"], "E": ["old"]}, _UNREADABLE)
+    token = HELPERS.set(helpers)
+    try:
+        assert await _projector()._apply(client, _NODES, edges, [], []) == 0
+    finally:
+        HELPERS.reset(token)
+    assert [c for c, _ in client.merges("MERGE (n:Table")] == [
+        projection._node_merge_cypher("Table", helpers),
+        projection._node_merge_cypher("Table", helpers, report=True),
+        projection._node_merge_cypher("Table", helpers)]
+    plain = projection._edge_merge_cypher("CONTAINS", "Table", "Table", helpers=helpers)
+    assert [c for c, _ in client.merges(":CONTAINS")] == [
+        plain,
+        projection._edge_merge_cypher("CONTAINS", "Table", "Table", helpers=helpers, report=True),
+        plain]
+    written = [i for c, p in client.calls if "MERGE (n:Table" in c for i in p["batch"]]
+    assert len(written) == 3 and all("gxAlt" in i for i in written)

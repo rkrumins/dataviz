@@ -33,6 +33,9 @@ _ROLLUP = ("a rollup-cell read: the materialiser writes :AGGREGATED only between
 _WRITE = "a write or its index: keyed on urn by design (the identity stamp writes it)"
 _STAMPED_WRITE = ("a write keyed on urn AFTER stamp_identity_for: the nodes it addresses are "
                   "stamped first, so its urn-keyed MERGE / MATCH lands on them")
+_CHILDREN_SET = ("a big container's children from its set on the cache (R6.5): the set lists "
+                 "children by urn, and get_children_with_edges reads one only where the source's "
+                 "identity is the urn (not _identity_mapped)")
 
 ALLOWED = {
     # The identity helpers themselves: they emit the urn form for a conforming source.
@@ -55,6 +58,9 @@ ALLOWED = {
     "create_edge": _STAMPED_WRITE,
     "_get_ancestor_dag_pair": _WRITE + " (feeds the rollup write hooks)",
     "on_containment_changed": _WRITE + " (cache invalidation hook)",
+    "_container_generation": _CHILDREN_SET,
+    "_children_set_rows": _CHILDREN_SET,
+    "_start_children_set_build._build": _CHILDREN_SET,
 }
 
 _RAW_URN = re.compile(r"\{urn:\s*\$|\.urn\b")

@@ -262,7 +262,7 @@ Seven backend Dockerfiles and one frontend Dockerfile:
 | Data access | SQLAlchemy (async) with asyncpg, Alembic | >=2.0.54, >=0.31.0, >=1.19.2 |
 | Auth | argon2-cffi, PyJWT, Authlib (OIDC), python3-saml | >=23.1.0, >=2.13.0, >=1.8.0, >=1.16.0 |
 | Graph clients | FalkorDB, neo4j, google-cloud-spanner | >=1.7.1,<2, >=5.14.0, >=3.71.0 |
-| Stores | PostgreSQL, Redis, FalkorDB | 16.14, 7, v4.18.11 (the Compose images) |
+| Stores | PostgreSQL, Redis, FalkorDB | 16.14, 7, v4.22.6 (the Compose images) |
 
 ## Where in the code
 

@@ -29,13 +29,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  * zero), in chunks, each once per version of the draft (`version`) — asked again when the draft moves
  * on, its counts kept until the answers replace them. While the counts are being made (503) a chunk
  * is asked again, within the change list's budget; one the server couldn't make is left unasked
- * until the canvas next loads nodes. Clears the store while not `enabled`.
+ * until the canvas next loads nodes. Clears the store while not `enabled`, and asks no more once
+ * the canvas closes.
+ *
+ * `containers`, when given, are the containers to ask about instead (the canvas's names for them):
+ * a canvas that knows which it draws asks about those alone, and the store's nodes are never read.
  */
 export function useChangesInside(
   wsId: string | undefined, graphId: string | null | undefined, branchId: string | null | undefined,
-  { enabled, version }: { enabled: boolean; version?: number | null },
+  { enabled, version, containers }: { enabled: boolean; version?: number | null; containers?: readonly string[] },
 ): void {
-  const nodes = useCanvasStore((s) => s.nodes)
+  const nodes = useCanvasStore((s) => (containers ? null : s.nodes))
   const scope = enabled && wsId && graphId && branchId ? `${wsId}|${graphId}|${branchId}` : null
   // The names asked about for this draft at this version.
   const asked = useRef<{ scope: string; version: unknown; names: Set<string> } | null>(null)
@@ -56,12 +60,16 @@ export function useChangesInside(
     }
     const mine = asked.current
     const fresh: string[] = []
-    for (const n of nodes) {
-      const data = n.data as { urn?: string; childCount?: number | null; metadata?: { childCount?: number | null } } | undefined
-      const count = data?.childCount ?? data?.metadata?.childCount
-      if (count === 0) continue
-      const name = data?.urn || n.id
-      if (name && !mine.names.has(name)) { mine.names.add(name); fresh.push(name) }
+    if (containers) {
+      for (const name of containers) if (name && !mine.names.has(name)) { mine.names.add(name); fresh.push(name) }
+    } else {
+      for (const n of nodes ?? []) {
+        const data = n.data as { urn?: string; childCount?: number | null; metadata?: { childCount?: number | null } } | undefined
+        const count = data?.childCount ?? data?.metadata?.childCount
+        if (count === 0) continue
+        const name = data?.urn || n.id
+        if (name && !mine.names.has(name)) { mine.names.add(name); fresh.push(name) }
+      }
     }
     for (let i = 0; i < fresh.length; i += api.CHANGE_STATUSES_MAX) {
       const chunk = fresh.slice(i, i + api.CHANGE_STATUSES_MAX)
@@ -76,7 +84,10 @@ export function useChangesInside(
         if (asked.current === mine) for (const name of chunk) mine.names.delete(name)
       })
     }
-  }, [scope, version, nodes, wsId, graphId, branchId])
+  }, [scope, version, nodes, containers, wsId, graphId, branchId])
+  // A canvas that closes asks no more, and an answer still on its way writes nothing: by then the
+  // store may hold the next canvas's counts.
+  useEffect(() => () => { asked.current = null }, [])
 }
 
 /** One chunk's answer, asked again while the server is still making the counts — as a change

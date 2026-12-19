@@ -458,6 +458,28 @@ graph TB
 - `sourceEdgeIds`: Traceability back to original edges
 - `confidence`: Derived from underlying edges
 
+### Stored helpers (keys the platform owns)
+
+On a FalkorDB key the platform owns, where the versioning projector is the one writer, every node
+carries four reserved properties for reads at scale (`backend/app/services/versioning/board_helpers.py`).
+Each is written in the same statement as the change it follows:
+
+| Property | Holds | Read by |
+|----------|-------|---------|
+| `gxCc` | How many children it contains (each child once, however many containment relationships reach it) | Child counts on every page, batch and node read |
+| `gxPc` | How many parents it has; a root holds 0 | The top level (its roots sought in an index on it, on FalkorDB 4.22.3 or later), and ancestor chains |
+| `gxGen` | A generation that moves whenever which children it holds, or how they sort, changes | The cached lists of big containers' children (section 5) |
+| `gxAlt` | The words of its name, lower-cased (`common/name_words.py`) | Search by words |
+
+A `_GVHelperMeta` node is their stamp: the helpers' version, a digest of the containment types,
+an epoch, and whether they are ready. Reads use the helpers only where the stamp says they are
+ready for the containment types asked for (`helpers_ready`), and count live otherwise. A customer's
+key never gets them. Readiness comes from the backfill (`helpers_keeper.backfill_key`), which writes
+them whole after a full replay or seed and for any owned key without a current stamp. An hourly
+drift check compares 1,000 sampled nodes with a recount, and any difference marks the stamp dirty, so
+reads go live at once. `GRAPH_HELPERS_READS=0` sends every read live. Each type also gets a full-text
+index on `gxAlt`, which no read uses yet.
+
 ---
 
 ## 4. Credential Management
@@ -506,6 +528,7 @@ Four layers of cache sit between a graph store and the canvas. None is a source 
 | **Provider instances** | `ProviderManager`, in each process's memory | `(provider_id, graph_name)` | Until evicted; at most `PROVIDER_CACHE_MAX` (256), and reaped after `PROVIDER_CACHE_IDLE_TTL_SECS` (900 s) idle | A provider edit is broadcast over Redis; also `evict_provider()`, `evict_data_source()`, `evict_workspace()`, `evict_all()` |
 | **Resolved ontology** | Process-wide (`backend/app/services/resolved_ontology_cache.py`) | `(workspace_id, data_source_id)` | 300 s backstop | Any ontology change or reassignment bumps a Redis generation counter (`ontgen:{ws}:{ds}`), so every process re-resolves on its next read |
 | **Graph read responses** | Redis: payloads on the `CACHE` role, generation counters on the `STREAMS` role | Workspace, data source, branch, physical graph, generation, endpoint and parameters | 300 s for traces; 3,600 s for children, rollups, top-level pages and canvas pages; a last-known-good copy for 24 h | Every graph write bumps the generation; the last-known-good copy is served only when the store is down or times out |
+| **Big containers' children, in order** | Redis, `CACHE` role (`backend/app/providers/falkordb_children_sets.py`) | Physical graph, the helpers' epoch, the container | 1 hour from when it was built | Each list holds the container's `gxGen` from when it was built; a list of another generation isn't read, and the graph answers while it is built again |
 | **Graph stats** | `data_source_stats` table | `data_source_id` | Until the next poll | The stats service refreshes it; write paths ask for a poll within seconds, and the reconcile interval is 900 s by default |
 | **Graph responses in the browser** | `RemoteGraphProvider` | `GET` requests, by URL | 2 seconds by default, up to 60 seconds for metadata | Expiry |
 | **Frontend ontology** | `useSchemaStore` | Scope key, `workspaceId/dataSourceId` | Until the scope changes | Scope change |
@@ -567,6 +590,7 @@ whole-endpoint override that never inherits the global cache's password or CA
 | Session store: revocation tombstones and workspace grants | KV | `REDIS_URL` | TTL (session-bounded) |
 | Graph read response cache (`graph_cache`) | KV cache + generation counters | payloads on `CACHE_REDIS_URL` db1, counters on `REDIS_URL` db0 | TTL (recomputable) |
 | FalkorDB ancestor/URN/stats cache | KV/Hash cache | `CACHE_REDIS_URL` db1 | TTL (recomputable) |
+| Big containers' children in order (more than 2,048, on keys with trusted helpers) | Sorted set, plus a build lock (`SET NX PX`) | `CACHE_REDIS_URL` db1 | TTL (recomputable) |
 
 ### Streams vs Cache vs Pub/Sub — why they differ
 

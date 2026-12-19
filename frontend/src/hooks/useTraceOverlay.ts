@@ -188,7 +188,7 @@ function withHosts(a: UseTraceOverlayArgs, ids: ReadonlySet<string>): ReadonlySe
   const inputs = viewInputs(a, EMPTY_EXPANSION)
   if (!inputs) return ids
   const parents = new Map<string, string | null>()
-  for (const lane of buildTraceView(inputs).lanes) {
+  for (const lane of buildTraceView(inputs, { lanesOnly: true }).lanes) {
     for (const [urn, card] of lane.cards) parents.set(urn, card.parentId)
   }
   // The FOCUS's own hosts are walked too, without opening the focus itself:
@@ -233,7 +233,7 @@ function seedExpansion(a: UseTraceOverlayArgs): ReadonlySet<string> {
   // Lanes and cards are independent of expansion — only `expanded`/`visible`
   // read it — so a provisional build with nothing open answers exactly this.
   const cards = new Map<string, TraceCard>()
-  for (const lane of buildTraceView(inputs).lanes) {
+  for (const lane of buildTraceView(inputs, { lanesOnly: true }).lanes) {
     for (const [urn, card] of lane.cards) cards.set(urn, card)
   }
 

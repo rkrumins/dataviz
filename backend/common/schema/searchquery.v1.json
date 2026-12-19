@@ -4740,7 +4740,7 @@
         "maxDepth": {
           "anyOf": [
             {
-              "maximum": 20,
+              "maximum": 64,
               "minimum": 1,
               "type": "integer"
             },

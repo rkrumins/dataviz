@@ -18,9 +18,11 @@ interface FirstStepsChecklistProps {
   graphId: string
   /** Published head — > 1 means at least one publish landed. */
   mainHeadSeq: number
+  /** Where it sits, over its own corner placement (the Graph board docks it in its column). */
+  className?: string
 }
 
-export function FirstStepsChecklist({ graphId, mainHeadSeq }: FirstStepsChecklistProps) {
+export function FirstStepsChecklist({ graphId, mainHeadSeq, className }: FirstStepsChecklistProps) {
   const [dismissed, setDismissed] = useState(() => !!localStorage.getItem(storageKey(graphId)))
   const nodes = useCanvasStore((s) => s.nodes)
   const edges = useCanvasStore((s) => s.edges)
@@ -65,7 +67,7 @@ export function FirstStepsChecklist({ graphId, mainHeadSeq }: FirstStepsChecklis
   }
 
   return (
-    <div className="absolute bottom-4 right-4 z-40 w-[248px] rounded-2xl border border-glass-border bg-canvas-elevated/95 backdrop-blur-xl shadow-lg overflow-hidden">
+    <div className={cn('absolute bottom-4 right-4 z-40 w-[248px] rounded-2xl border border-glass-border bg-canvas-elevated/95 backdrop-blur-xl shadow-lg overflow-hidden', className)}>
       <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-glass-border">
         <span className="flex items-center justify-center w-6 h-6 rounded-lg bg-accent-lineage/10">
           <ListChecks className="w-3.5 h-3.5 text-accent-lineage" />
