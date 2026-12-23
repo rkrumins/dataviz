@@ -44,6 +44,7 @@ from backend.common.models.search import (
     TagPredicate,
     TextPredicate,
 )
+from backend.common.name_words import name_words, query_words, starts_words, words_refusal
 from backend.common.search_semantics import (
     SemanticsError,
     evaluate,
@@ -68,22 +69,27 @@ SUGAR = {
 }
 
 
-def matches(node: Dict[str, Any], predicate, graph=None, depth: int = 12) -> bool:
+def matches(node: Dict[str, Any], predicate, graph=None, depth: int = 12, *,
+            words_by: str = "words") -> bool:
     """Walk the predicate tree against an in-memory node dict.
 
     ``graph`` answers what needs more than the node: its relationships and degree.
     Unsupported kinds raise ``CompileError`` with a clear message — honest about what it can
     do rather than silently returning wrong results. ``depth``: how far below its containers a
-    ``descendantOf`` naming no ``maxDepth`` reaches (the scope's).
+    ``descendantOf`` naming no ``maxDepth`` reaches (the scope's). ``words_by``: how a search by
+    words holds — ``words`` (its meaning) or ``contains``, as the search engine answers it on a
+    key whose helpers it doesn't trust (``falkordb_deep_search._Compiler.words_by``).
     """
     if isinstance(predicate, GroupPredicate):
         if predicate.op == "and":
-            return all(matches(node, c, graph, depth) for c in predicate.children)
+            return all(matches(node, c, graph, depth, words_by=words_by)
+                       for c in predicate.children)
         if predicate.op == "or":
-            return any(matches(node, c, graph, depth) for c in predicate.children)
+            return any(matches(node, c, graph, depth, words_by=words_by)
+                       for c in predicate.children)
         if predicate.op == "not":
             # Validator enforces exactly one child.
-            return not matches(node, predicate.children[0], graph, depth)
+            return not matches(node, predicate.children[0], graph, depth, words_by=words_by)
         raise CompileError(f"stub: unsupported group op {predicate.op!r}")
 
     if isinstance(predicate, DescendantOfPredicate) and graph is not None:
@@ -142,7 +148,7 @@ def matches(node: Dict[str, Any], predicate, graph=None, depth: int = 12) -> boo
         return node.get("layerAssignment") == predicate.layer_assignment
 
     if isinstance(predicate, TextPredicate):
-        return _text_holds(node, predicate)
+        return _text_holds(node, predicate, words_by)
 
     if isinstance(predicate, PropertyPredicate):
         # The reference evaluator IS the compiled Cypher's meaning (the
@@ -187,7 +193,7 @@ def matches(node: Dict[str, Any], predicate, graph=None, depth: int = 12) -> boo
     )
 
 
-def _text_holds(node: Dict[str, Any], predicate: TextPredicate) -> bool:
+def _text_holds(node: Dict[str, Any], predicate: TextPredicate, words_by: str = "words") -> bool:
     """The FalkorDB compiler's column mapping (``_visit_text`` in ``falkordb_deep_search.py``):
 
       name           → displayName + qualifiedName
@@ -200,6 +206,8 @@ def _text_holds(node: Dict[str, Any], predicate: TextPredicate) -> bool:
     joined haystack — so exact/prefix/suffix hold per field: ``toLower(toString(col)) <op> $v``,
     the value lowered by Python as the compiler binds it, unless case-sensitive."""
     target = predicate.target or "any"
+    if predicate.match == "fulltext":
+        return _words_hold(node, predicate, words_by)
     if target == "property" and predicate.property_key:
         # Same typed text comparison the compiler makes for it.
         op = {"exact": "eq", "prefix": "startsWith",
@@ -246,6 +254,24 @@ def _text_holds(node: Dict[str, Any], predicate: TextPredicate) -> bool:
         if matched:
             return True
     return False
+
+
+def _words_hold(node: Dict[str, Any], predicate: TextPredicate, words_by: str = "words") -> bool:
+    """A search by words (``match='fulltext'``): every word of the value starts a word of the
+    entity's own name (``name_words``) — what the compiler tests on the words the board's helpers
+    keep of it (``gxAlt``, the same words of the same ``displayName``). ``contains``: each word
+    anywhere in the name, as the compiler's ``contains`` form."""
+    refusal = words_refusal(predicate.target, predicate.case_sensitive)
+    if refusal:
+        raise CompileError(refusal)
+    name = node.get("displayName")
+    wanted = query_words(predicate.value)
+    if not isinstance(name, str) or not wanted:
+        return False
+    if words_by == "contains":
+        lowered = name.lower()
+        return all(w in lowered for w in wanted)
+    return starts_words(name_words(name), wanted)
 
 
 def _edge_value(edge: Dict[str, Any], key: str) -> Any:

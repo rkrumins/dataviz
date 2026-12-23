@@ -559,6 +559,10 @@ Secret, and `config.falkordb.host` for the graph store.
 - **Helm** expects an external FalkorDB (`config.falkordb.host`), or runs one with
   `stores.falkordb.enabled=true`.
 
+Both run FalkorDB 4.22.6 (Kustomize builds it from `data/quickstart/Dockerfile.falkordb`). Moving
+an existing graph store from 4.18 or 4.20 is one way: follow
+[Upgrading to 4.22.6](/docs/falkordb-deployment#upgrading-to-4226-from-418-or-420-one-way).
+
 Sizing, durability and the client settings are in [FalkorDB Deployment](/docs/falkordb-deployment);
 backups and recovery in the [FalkorDB DR runbook](/docs/falkordb-dr).
 

@@ -1,0 +1,172 @@
+{
+  "about": "Budgets for scripts/graph-scale.mjs (the Graph board at scale, production build, latency 40 ms). The gates fail a run: no overlaps, no id drawn twice, no drift, the heap ceilings, no more React Flow nodes than `drawnCap` (the board's budget, `DRAW_MAX` 4,000, with up to 500 children kept beside windows and the chips at the board's edges), no page landing that takes room from a container, and no index built whole for scale-100k's page of 100 (`index.full`: a landing derives the indexes from what it adds). Timings print as met or missed against the phase's targets (`phase`), which are not enforced: a shared runner's timings are too noisy, so the release bar is a local run on the production build. On CI, a run of every fixture (no fixture named, no `--steps`) fails past a timing's `ci` ceiling: the larger of the phase's target and the worst of 24 CI runs (2026-12-05 to 2026-12-10) plus 25%, rounded up, so it catches a regression on CI's runners rather than a miss of the target. See the PS section of the plan.",
+  "phase": "PS2",
+  "churnSteps": 300,
+  "churnHeapMb": 60,
+  "heapAt100kMb": 450,
+  "drawnCap": 4600,
+  "gates": {
+    "settledOverlaps": 0,
+    "duplicateIds": 0,
+    "drift": 0
+  },
+  "timings": {
+    "firstScreenMs": {
+      "PS1": 2200,
+      "PS2": 1300,
+      "enforce": false,
+      "ci": 2710
+    },
+    "clickToPaintMs": {
+      "PS1": 120,
+      "PS2": 60,
+      "enforce": false,
+      "ci": 380
+    },
+    "longestTaskPerStepMs": {
+      "PS1": 250,
+      "PS2": 80,
+      "enforce": false,
+      "ci": 190
+    },
+    "mergePer100RowsMs": {
+      "PS2": 12,
+      "enforce": false,
+      "ci": 12
+    },
+    "projectLinesMs": {
+      "PS2": 15,
+      "enforce": false,
+      "ci": 114
+    },
+    "panFrameP95Ms": {
+      "PS2": 16.7,
+      "enforce": false,
+      "ci": 84
+    },
+    "fitAllMs": {
+      "PS2": 150,
+      "enforce": false,
+      "ci": 510
+    },
+    "revealDeepMs": {
+      "PS1": 1500,
+      "PS2": 1000,
+      "enforce": false,
+      "ci": 1000
+    },
+    "revealDeep30Ms": {
+      "PS2": 1200,
+      "enforce": false,
+      "ci": 1200
+    }
+  },
+  "baseline": {
+    "about": "PS0, production build, latency 40 ms, 4 vCPU, 2026-12-01 (p50 / p95 of each fixture's steps).",
+    "firstScreenMs": 642,
+    "firstScreenLongestTaskMs": 139,
+    "wideStepMs": [
+      636,
+      1149
+    ],
+    "wideLongestTaskMs": [
+      54,
+      163
+    ],
+    "panFrameP95Ms": 34.6,
+    "deep30StepMs": [
+      618,
+      1007
+    ],
+    "deep30LongestTaskMs": [
+      0,
+      119
+    ],
+    "fanoutStepMs": [
+      1010,
+      8720
+    ],
+    "fanoutLongestTaskMaxMs": 1364,
+    "fanoutDrawn": 6219,
+    "fanoutLoaded": 40640,
+    "fanoutHeapMb": 111,
+    "churnStepMs": [
+      1929,
+      3590
+    ],
+    "churnClickToPaintMs": [
+      712,
+      1880
+    ],
+    "churnLongestTaskMs": [
+      340,
+      876
+    ],
+    "churnLongestTaskMaxMs": 2161,
+    "churnBoardComputeP95Ms": {
+      "visible": 16.7,
+      "lines": 37.2,
+      "layout": 15.9,
+      "toFlow": 15.2
+    },
+    "churnDrawnMax": 1828,
+    "churnDomMax": 5936,
+    "churnLoadedMax": 15168,
+    "churnHeapMb": 139,
+    "settledOverlaps": 0,
+    "midGlideOverlapPairsMax": 86
+  },
+  "missed": {
+    "about": "PS2's targets that the local production build still misses (ranges over four runs, latency 40 ms, 4 vCPU), agreed with the maintainer on 2026-12-10 as known misses: none is lowered, and each has its follow-up. graph-scale.mjs prints one as an agreed miss while it stays within the worst run agreed (`measured`'s second number), and as MISSED past it.",
+    "clickToPaintMs": {
+      "target": 60,
+      "measured": [
+        232,
+        280
+      ],
+      "at": "100,000 loaded",
+      "why": "It follows what is drawn, not what is loaded: at 1,300 drawn an open paints in 232 ms with 1,400 loaded and with 101,500 alike. The board's own steps take about 58 ms of it (visible tree 10, lines 31, layout 15, toFlow 1); React's commit and the browser's drawing of the cards take the rest.",
+      "followUp": "Open level in slices across frames, and fewer elements per card."
+    },
+    "longestTaskPerStepMs": {
+      "target": 80,
+      "measured": [
+        98,
+        141
+      ],
+      "at": "100,000 loaded",
+      "why": "As press → paint: it follows the cards drawn, and the commit that draws them is one task.",
+      "followUp": "Open level in slices across frames, and fewer elements per card."
+    },
+    "projectLinesMs": {
+      "target": 15,
+      "measured": [
+        41.8,
+        54.4
+      ],
+      "at": "100,000 loaded",
+      "why": "It follows the roll-up cells among what is drawn, not what is loaded: 32.7 ms with 1,400 loaded and 31.8 ms with 101,500, at 1,300 drawn.",
+      "followUp": "A tighter roll-up pass, or one per changed container."
+    },
+    "panFrameP95Ms": {
+      "target": 16.7,
+      "measured": [
+        50,
+        66.7
+      ],
+      "at": "4,000 drawn",
+      "why": "The browser drawing thousands of cards far out.",
+      "followUp": "Zoomed far out, draw the cards on one canvas layer instead of thousands of React cards."
+    },
+    "fitAllMs": {
+      "target": 150,
+      "measured": [
+        286,
+        367
+      ],
+      "at": "4,000 drawn",
+      "why": "As the pan: the browser drawing thousands of cards far out.",
+      "followUp": "Zoomed far out, draw the cards on one canvas layer instead of thousands of React cards."
+    }
+  }
+}

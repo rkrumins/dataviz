@@ -14,7 +14,7 @@
 #   FALKORDB_TEST_ADDRESS_REMAP="172.28.0.10:7000=127.0.0.1:7000,172.28.0.11:7001=127.0.0.1:7001,172.28.0.12:7002=127.0.0.1:7002,172.28.0.13:7003=127.0.0.1:7003,172.28.0.14:7004=127.0.0.1:7004,172.28.0.15:7005=127.0.0.1:7005" \
 #   pytest backend/tests/integration/test_topologies.py -v
 x-node: &node
-  image: falkordb/falkordb:v4.18.11
+  image: falkordb/falkordb:v4.22.6
   restart: unless-stopped
 
 services:
@@ -58,7 +58,7 @@ services:
   # One-shot: form the cluster from INSIDE the bridge (where the announced
   # addresses are reachable).
   cluster-init:
-    image: falkordb/falkordb:v4.18.11
+    image: falkordb/falkordb:v4.22.6
     restart: "no"
     networks: {clusternet: {ipv4_address: 172.28.0.100}}
     depends_on: [node-0, node-1, node-2, node-3, node-4, node-5]

@@ -1,5 +1,5 @@
 """Finding a relationship between two known nodes when one of them is a hub, on the FalkorDB this
-deployment pins (v4.18.11).
+deployment pins (v4.22.6).
 
 The projector finds a relationship between two nodes it knows by urn in four ways: reading its
 fingerprint, deleting it by its ends or by its id, and reading or deleting a summary cell

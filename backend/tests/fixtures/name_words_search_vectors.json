@@ -1,0 +1,23 @@
+[
+  {"name": "general_ledger_entries", "query": "ledg ent", "hit": true, "why": "word starts, each one found"},
+  {"name": "general_ledger_entries", "query": "entries general", "hit": true, "why": "in any order"},
+  {"name": "general_ledger_entries", "query": "edger", "hit": false, "why": "inside a word: no"},
+  {"name": "general_ledger_entries", "query": "ledger orders", "hit": false, "why": "every word looked for"},
+  {"name": "general_ledger_entries", "query": "", "hit": false, "why": "nothing looked for: nothing"},
+  {"name": "general_ledger_entries", "query": "  -- ", "hit": false, "why": "no words: nothing"},
+  {"name": "CustomerOrders", "query": "cust ord", "hit": true, "why": "camelCase is split"},
+  {"name": "CustomerOrders", "query": "custOrd", "hit": true, "why": "what is typed is split as a name is"},
+  {"name": "CustomerOrders", "query": "ORDERS", "hit": true, "why": "whatever the case"},
+  {"name": "customerID2024", "query": "id 20", "hit": true, "why": "digits are a word of their own"},
+  {"name": "customerID2024", "query": "rid", "hit": false, "why": "inside a word: no"},
+  {"name": "HTTPServer", "query": "server", "hit": true, "why": "the run's last capital starts the next word"},
+  {"name": "HTTPServer", "query": "tps", "hit": false, "why": "inside a word: no"},
+  {"name": "T10", "query": "t1", "hit": true, "why": "letters and digits split in what is typed too"},
+  {"name": "café_au_lait", "query": "CAFÉ", "hit": true, "why": "accents kept, case ignored"},
+  {"name": "café_au_lait", "query": "cafe", "hit": false, "why": "an accent is not folded away"},
+  {"name": "数据表Table", "query": "数据", "hit": true, "why": "a word of letters with no case"},
+  {"name": "数据表Table", "query": "tab", "hit": true, "why": "a capital after letters with no case starts a word"},
+  {"name": "📦 shipments", "query": "ship", "hit": true, "why": "a symbol is no part of a word"},
+  {"name": "orders𝐀Q", "query": "𝐀", "hit": true, "why": "a character outside the basic plane is one character"},
+  {"name": null, "query": "a", "hit": false, "why": "no name: nothing"}
+]

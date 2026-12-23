@@ -32,8 +32,9 @@ keep working with what's there.
 | **Graph service is unavailable** | The graph store for this data source isn't answering, or your browser can't reach {brand} at all. | Wait — the view fills in when the service is back. Tell your administrator if it lasts. |
 | **12 entities didn’t load** (or **Some entities didn’t load**) | Part of the view arrived; the rest is being retried. | Wait, or select the pill's circular arrow (**Retry now**). Once the pill says "Retry loads the rest", it has stopped retrying on its own. |
 | **This view encountered an error** | The view's page stopped working. | Select **Retry**; reload the page if it comes back. |
+| **The new Graph canvas ran into a problem** (or **The new Graph canvas couldn’t be loaded**) | The new Graph canvas (a preview) stopped working on this view, or its code couldn't be downloaded — the connection dropped, or a new version was released while the tab was open. Anything you've staged in a draft is kept. | Select **Reload the canvas** (or **Reload the page**). To keep working, select **Open on the current Graph canvas**: the view opens on the current canvas until you select **Back to the new Graph canvas** or reload the page. Tell your administrator which view: they can see the errors people hit in Admin → Telemetry. See [The New Graph Canvas](/guide/graph-board#if-the-canvas-runs-into-a-problem). |
 
-### Banners above a Context View
+### Banners above a Context View or the new Graph canvas
 
 | Message (exact text) | What it means | What to do |
 |---|---|---|

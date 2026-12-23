@@ -6,6 +6,9 @@
  * - 'hierarchy' | 'tree' → HierarchyCanvas (Hierarchy-style nested view)
  * - 'reference' → ReferenceModelCanvas (context view)
  * - 'layered-lineage' → GraphCanvas (unified React Flow graph, replaces LayeredLineageCanvas)
+ * With the `graphExplorerEnabled` preview on, the views GraphCanvas takes open on the new Graph
+ * canvas (graph/GraphExplorerCanvas) instead — loaded only then, and wrapped in its own error
+ * boundary. A reader it fell over on can open the view on the current canvas for the visit.
  *
  * All data loading is handled by useGraphHydration (called here and in canvas components).
  */
@@ -36,8 +39,18 @@ import { useAutoDraftForBlankModel } from '@/features/versioning/model/useAutoDr
 import { GraphCanvas } from './GraphCanvas'
 import { HierarchyCanvas } from './HierarchyCanvas'
 import { ReferenceModelCanvas } from './ReferenceModelCanvas'
+import { GRAPH_EXPLORER_FEATURE, opensGraphCanvas, useBoardOptedOut } from '@/store/graphExplorer'
+import { lazyWithRetry } from '@/lib/lazyWithRetry'
+import { BoardErrorBoundary, BoardOptOutNotice } from './graph/BoardErrorBoundary'
 import { cn } from '@/lib/utils'
 import { viewTypeLabel } from '@/lib/domainLabels'
+
+// The new Graph canvas (preview): its own chunk, fetched only where the preview is on. Retried
+// if it fails to arrive, then the page reloaded once (a deploy replaced it). The router draws it
+// without props, the shape the retrying loader takes.
+const GraphExplorerCanvas = lazyWithRetry(() => import('./graph/GraphExplorerCanvas').then(({ default: Board }) => ({
+  default: function NewGraphCanvas() { return <Board /> },
+})))
 
 interface CanvasRouterProps {
   className?: string
@@ -55,6 +68,9 @@ interface CanvasRouterProps {
 export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRouterProps) {
   const activeView = useSchemaStore((s) => s.getActiveView())
   const versioningEnabled = useFeature('versioningEnabled')
+  const graphExplorerOn = useFeature(GRAPH_EXPLORER_FEATURE)
+  // A view the new Graph canvas fell over on, sent back to the current one for this visit.
+  const boardOptedOut = useBoardOptedOut(activeView?.id)
   // Read-only capability sessions get no versioning chrome — drafts,
   // branch switching, and publish are all writes the backend would 403.
   const viewExecCtx = useViewExecutionContext()
@@ -174,7 +190,8 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
 
   // Memoize canvas selection based on view layout type
   const CanvasComponent = useMemo(() => {
-    if (layoutType === 'layered-lineage') return GraphCanvas
+    const graphCanvas = graphExplorerOn && !boardOptedOut ? GraphExplorerCanvas : GraphCanvas
+    if (layoutType === 'layered-lineage') return graphCanvas
     if (layoutType === 'reference') return ReferenceModelCanvas
 
     switch (layoutType) {
@@ -183,14 +200,15 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
         return HierarchyCanvas
       case 'graph':
       default:
-        return GraphCanvas
+        return graphCanvas
     }
-  }, [layoutType])
+  }, [layoutType, graphExplorerOn, boardOptedOut])
 
   // What a load that ended short says over a canvas that keeps its data. The
-  // Context View shows it in its own status stack, below its toolbar and with
-  // its other notices — floated over the whole canvas, as it is for the others,
-  // it landed on that toolbar's search and menu buttons.
+  // Context View and the Graph board show it in their own status stacks, below
+  // their toolbars and with their other notices — floated over the whole
+  // canvas, as it is for the others, it landed on that toolbar's search and
+  // menu buttons.
   const providerPill = failedState && hasNodes ? (
     <CanvasProviderStatePill
       state={failedState}
@@ -200,7 +218,13 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
       onRetry={retryHydration}
     />
   ) : null
-  const pillInCanvas = CanvasComponent === ReferenceModelCanvas
+  const pillInCanvas = CanvasComponent === ReferenceModelCanvas || CanvasComponent === GraphExplorerCanvas
+
+  // Keyed by the revision: the graph as it was is a canvas of its own, so nothing a canvas
+  // remembers of what it drew (expansions, rollups asked, assignments) carries over between it
+  // and the graph as it is. And by `draftEpoch`: a draft rewritten behind the canvas (an import,
+  // others' saves) starts it over too.
+  const canvas = <CanvasComponent key={`${asOfSeq == null ? 'now' : `rev${asOfSeq}`}|${draftEpoch}`} />
 
   return (
     <ErrorBoundary
@@ -229,22 +253,28 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
         onDismiss={dismissRestored}
         className="mx-4 mt-2"
       />
+      {boardOptedOut && graphExplorerOn && activeView && opensGraphCanvas(layoutType) && (
+        <BoardOptOutNotice viewId={activeView.id} className="mx-4 mt-2" />
+      )}
       <div className="relative flex-1 min-h-0">
         <CanvasProviderPillSlot value={pillInCanvas ? providerPill : null}>
         <AnimatePresence>
           <motion.div
             key={layoutType}
-            initial={{ opacity: 0, scale: 0.95 }}
+            // The new Graph canvas fades in without the scale: its cards' handles are measured as
+            // they mount, and mid-scale they would be measured short.
+            initial={{ opacity: 0, scale: CanvasComponent === GraphExplorerCanvas ? 1 : 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             className="absolute inset-0"
           >
             <Suspense fallback={<CanvasLoader />}>
-              {/* Keyed by the revision: the graph as it was is a canvas of its own, so nothing
-                  a canvas remembers of what it drew (expansions, rollups asked, assignments)
-                  carries over between it and the graph as it is. And by `draftEpoch`: a draft
-                  rewritten behind the canvas (an import, others' saves) starts it over too. */}
-              <CanvasComponent key={`${asOfSeq == null ? 'now' : `rev${asOfSeq}`}|${draftEpoch}`} />
+              {/* The new Graph canvas falls over on its own: the bars above it stay up. */}
+              {CanvasComponent === GraphExplorerCanvas ? (
+                <BoardErrorBoundary viewId={activeView?.id ?? null} boardKey={canvas.key ?? undefined}>
+                  {canvas}
+                </BoardErrorBoundary>
+              ) : canvas}
             </Suspense>
           </motion.div>
         </AnimatePresence>
@@ -262,8 +292,10 @@ export function CanvasRouter({ className, layoutType: layoutTypeProp }: CanvasRo
           </div>
         )}
 
-        {/* Not over the Hierarchy: its own toolbar starts here, with Expand. */}
-        {activeView && CanvasComponent !== HierarchyCanvas && layoutType !== 'graph' && layoutType !== 'reference' && (
+        {/* Not over the Hierarchy: its own toolbar starts here, with Expand. Nor over the Graph
+            board, whose toolbar starts here too. */}
+        {activeView && CanvasComponent !== HierarchyCanvas && CanvasComponent !== GraphExplorerCanvas
+          && layoutType !== 'graph' && layoutType !== 'reference' && (
           <div className="absolute top-4 left-4 z-10 pointer-events-none">
             <ViewBadge
               name={activeView.name}

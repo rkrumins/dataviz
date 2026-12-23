@@ -375,6 +375,14 @@ def _compute_scope_hash(
 # stores something larger. Mirrors ``SearchScope.max_depth.le``.
 _HARD_MAX_DEPTH = 20
 
+# A Graph board drills in a level at a time as deep as the data goes, so its
+# search (and searching inside one of its containers) asks to reach as deep:
+# the view's stored depth is a display default of the older canvases. Only a
+# depth a client asks for reaches past it, up to this; a Graph view whose
+# client asks nothing keeps the view's depth, exactly as before.
+_GRAPH_MAX_DEPTH = 64
+_GRAPH_CANVASES = ("graph", "layered-lineage")
+
 # Default depth when neither the view nor the client supplies one. The
 # Cypher scope continuation already caps variable-length walks via this
 # constant; 12 hops covers the deepest realistic lineage chain
@@ -467,13 +475,17 @@ class ViewScopeResolver:
         # means "no constraint from the view".
         allowed_entity_types: FrozenSet[str] = ref_ent_types | cnt_ent_types
 
-        # Depth: view config > request hint, then hard cap.
-        view_max_depth = cnt_max_depth if cnt_max_depth > 0 else _DEFAULT_MAX_DEPTH
-        requested_max_depth = requested.max_depth or _DEFAULT_MAX_DEPTH
-        effective_max_depth = max(
-            1,
-            min(view_max_depth, requested_max_depth, _HARD_MAX_DEPTH),
-        )
+        # Depth: view config > request hint, then hard cap — except that a
+        # Graph view reaches as deep as its board asks (above).
+        if canvas_kind in _GRAPH_CANVASES and "max_depth" in requested.model_fields_set:
+            effective_max_depth = max(1, min(requested.max_depth or _GRAPH_MAX_DEPTH, _GRAPH_MAX_DEPTH))
+        else:
+            view_max_depth = cnt_max_depth if cnt_max_depth > 0 else _DEFAULT_MAX_DEPTH
+            requested_max_depth = requested.max_depth or _DEFAULT_MAX_DEPTH
+            effective_max_depth = max(
+                1,
+                min(view_max_depth, requested_max_depth, _HARD_MAX_DEPTH),
+            )
 
         # Apply client narrowing hints (intersect; never widen).
         effective_root_urns, dropped = _intersect_root_urns(

@@ -14,6 +14,7 @@ import re
 import pytest
 
 from backend.app.providers.falkordb_provider import FalkorDBProvider
+from backend.app.services.versioning.board_helpers import STAMP_READ
 from backend.common.models.graph import EdgeQuery
 
 
@@ -33,7 +34,10 @@ def _make_provider(label_map=None):
     p.recorded = []
 
     async def _ro(cypher, params=None, timeout=None, op=None):
-        p.recorded.append(cypher)
+        if op == "schema.relTypes":     # the key's relationship types are no read's own shape
+            return _FakeResult([["HAS", "HAS"], ["FLOWS_TO", "FLOWS_TO"]])
+        if cypher != STAMP_READ:        # nor is the board helpers' stamp
+            p.recorded.append(cypher)
         return _FakeResult()
 
     p._ro_query = _ro
@@ -82,15 +86,24 @@ def test_children_parent_residue_keeps_unlabeled_anchor():
     assert "(p)-[r:HAS]->" in q1
 
 
-def test_children_lineage_is_case_insensitive_and_bucketed():
-    """Lineage is matched CASE-INSENSITIVELY (untyped `[lr]` + `toUpper(type(lr)) IN $lineageUpper`)
-    so a rebuild's stored relationship-type spelling — or a stale ontology→observed alias — can't
-    make raw lineage edges silently vanish from the canvas. The resolved set is uppercased into the
-    param. (Containment step-1 keeps its typed alternation; see the label-seek test above.)"""
+@pytest.mark.parametrize("types_read", [True, False])
+def test_children_lineage_is_case_insensitive_and_bucketed(types_read):
+    """Lineage is matched CASE-INSENSITIVELY, so a rebuild's stored relationship-type spelling — or
+    a stale ontology→observed alias — can't make raw lineage edges silently vanish from the canvas:
+    the leg is typed with every spelling the key itself holds whose upper case is a lineage type
+    (`db.relationshipTypes()`), so it walks only those relationships of the nodes it starts from.
+    Where the key's types can't be read, it is untyped (`[lr]`) and each relationship's type is
+    tested (`toUpper(type(lr)) IN $lineageUpper`), the resolved set uppercased into the param.
+    (Containment step-1 keeps its typed alternation; see the label-seek test above.)"""
     p = _make_provider({"urn:parent": "Roots", "urn:c1": "Node", "urn:c2": "Node"})
     seen = []
 
     async def _ro(cypher, params=None, timeout=None, op=None):
+        if op == "schema.relTypes":
+            if not types_read:
+                raise TimeoutError("busy")
+            return _FakeResult([["HAS", "HAS"], ["FLOWS_TO", "FLOWS_TO"], ["flows_to", "FLOWS_TO"],
+                                ["FEEDS", "FEEDS"]])
         p.recorded.append(cypher)
         seen.append((cypher, params or {}))
         if op == "children.page":
@@ -111,10 +124,14 @@ def test_children_lineage_is_case_insensitive_and_bucketed():
     lineage = [(q, pr) for q, pr in seen if "[lr" in q and "->(b)" in q]
     assert lineage, p.recorded
     for q, pr in lineage:
-        assert "[lr]" in q and "[lr:" not in q, q                # untyped — NOT a case-sensitive alternation
-        assert "toUpper(type(lr)) IN $lineageUpper" in q, q      # case-insensitive resolved-set filter
         assert "NOT type(lr)" not in q                            # not the pre-ontology untyped fallback
-        assert pr.get("lineageUpper") == ["FLOWS_TO"], pr         # resolved set, uppercased
+        if types_read:                                            # each of the key's spellings, only those
+            assert "[lr:`FLOWS_TO`|`flows_to`]" in q and "toUpper(type(lr))" not in q, q
+            assert "lineageUpper" not in pr, pr
+        else:
+            assert "[lr]" in q and "[lr:" not in q, q            # untyped — NOT a case-sensitive alternation
+            assert "toUpper(type(lr)) IN $lineageUpper" in q, q  # case-insensitive resolved-set filter
+            assert pr.get("lineageUpper") == ["FLOWS_TO"], pr     # resolved set, uppercased
     assert any("(a:Node)" in q or "(a:Roots)" in q for q, _ in lineage)
 
 

@@ -56,7 +56,7 @@ import { useRecentSearches } from '@/hooks/useRecentSearches'
 import type { SearchHit } from '@/types/search'
 import { useDiscovery } from '../../search/builder/useDiscovery'
 import { TEXT_MATCH_OPTIONS } from '../../search/panel/ConditionRow'
-import type { QuickLookIn, QuickMatch } from '../../search/session/quickPredicate'
+import { WORDS_BY_CONTAINS_NOTE, type QuickLookIn, type QuickMatch } from '../../search/session/quickPredicate'
 import { useViewSearchSession } from '../../search/session/ViewSearchSessionContext'
 import { hasReportableView } from '../../search/session/useViewSearchSessionController'
 import { ActiveSearchToken } from './search/ActiveSearchToken'
@@ -76,6 +76,13 @@ const FIXED_LOOK_IN: { value: QuickLookIn; label: string }[] = [
 const MATCH_OPTIONS = TEXT_MATCH_OPTIONS
   .filter((o) => o.value !== 'wildcard')
   .map((o) => ({ value: o.value as QuickMatch, label: o.label }))
+
+/** Where a canvas searches by words (the Graph board): Words first, then the
+ *  four plain modes. */
+const WORDS_MATCH_OPTIONS: { value: QuickMatch; label: string }[] = [
+  { value: 'fulltext', label: 'Words' },
+  ...MATCH_OPTIONS,
+]
 
 /** Long enough that arrowing THROUGH a row costs nothing, short enough
  *  that a row the user has actually stopped on is warm by the time they
@@ -146,7 +153,7 @@ function HeaderSearchBox() {
   // ref, and reading a ref-bearing object's fields through it during
   // render trips the react-hooks lint.
   const {
-    quick, setQuick, runNow, clearQuery, clearScope, refine, openPanel,
+    quick, defaultQuick, setQuick, runNow, clearQuery, clearScope, refine, openPanel,
     inputRef, viewId, resultMatchesQuick, resultFromBox, advanced, resolveLayer, layers,
     revealHit, prefetchHit,
   } = useViewSearchSession()
@@ -154,8 +161,18 @@ function HeaderSearchBox() {
   // Match menus show only once they are set to something else (a recent
   // search can bring one back), so a narrowed search is never hidden.
   const technical = usePersonaMode() === 'technical'
+  // A canvas that searches names by words (the Graph board) shows both menus
+  // to everyone: its default is narrower than everything by Contains, and the
+  // way back to that has to be in sight.
+  const byWords = defaultQuick.match === 'fulltext'
   const scope = quick.scope
   const view = advanced.view
+  // The answer to this box's search by words was matched by Contains, each
+  // word anywhere in a name: the graph's names aren't kept as words yet.
+  const wordsNote = quick.match === 'fulltext' && resultMatchesQuick && view.kind === 'results'
+    && (view.result.scopeDiagnostics?.notes ?? []).includes(WORDS_BY_CONTAINS_NOTE)
+    ? WORDS_BY_CONTAINS_NOTE : undefined
+  const matchOptions = byWords ? WORDS_MATCH_OPTIONS : MATCH_OPTIONS
   // A search shaping the canvas is said in the box (ActiveSearchToken): by
   // the words in it when they are the search, by a token in their place
   // when it was run from the panel, a recipe or a right-click — or when the
@@ -575,11 +592,11 @@ function HeaderSearchBox() {
             </span>
           )}
 
-          {(technical || quick.lookIn !== 'everything') && <AnchoredMenu
+          {(technical || byWords || quick.lookIn !== defaultQuick.lookIn) && <AnchoredMenu
             icon={LucideIcons.ScanSearch}
             current={lookInLabel(quick.lookIn)}
             label="Look in"
-            active={quick.lookIn !== 'everything'}
+            active={quick.lookIn !== defaultQuick.lookIn}
           >
             {(close) => (
               <LookInItems
@@ -590,15 +607,16 @@ function HeaderSearchBox() {
             )}
           </AnchoredMenu>}
 
-          {(technical || quick.match !== 'substring') && <AnchoredMenu
+          {(technical || byWords || quick.match !== defaultQuick.match) && <AnchoredMenu
             icon={LucideIcons.WholeWord}
-            current={MATCH_OPTIONS.find((o) => o.value === quick.match)?.label ?? 'Contains'}
+            current={matchOptions.find((o) => o.value === quick.match)?.label ?? 'Contains'}
             label="Match"
-            active={quick.match !== 'substring'}
+            active={quick.match !== defaultQuick.match}
+            note={wordsNote}
           >
             {(close) => (
               <>
-                {MATCH_OPTIONS.map((o) => (
+                {matchOptions.map((o) => (
                   <MenuItem
                     key={o.value}
                     label={o.label}
@@ -833,18 +851,21 @@ function MenuItem({ label, selected, onPick }: {
  * `current` has moved off the default so the setting isn't invisible when
  * closed.
  */
-function AnchoredMenu({ icon: Icon, current, label, active, children }: {
+function AnchoredMenu({ icon: Icon, current, label, active, note, children }: {
   icon: LucideIcon
   current: string
   label: 'Look in' | 'Match'
   active: boolean
+  /** What the last answer said about this setting: shown on hover, atop the
+   *  menu, and as an amber dot on the chip. */
+  note?: string
   children: (close: () => void) => ReactNode
 }) {
   const { open, close, toggle, anchor, triggerRef, listRef } = useAnchoredPopover()
 
   return (
     <>
-      <HoverTip label={`${label}: ${current}`}>
+      <HoverTip label={`${label}: ${current}`} detail={note}>
         <button
           ref={triggerRef}
           type="button"
@@ -861,7 +882,13 @@ function AnchoredMenu({ icon: Icon, current, label, active, children }: {
           )}
         >
           <Icon className="w-3.5 h-3.5" strokeWidth={2.2} />
-          {active && (
+          {note ? (
+            <span
+              aria-hidden
+              data-testid="setting-note-dot"
+              className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-amber-500"
+            />
+          ) : active && (
             <span
               aria-hidden
               data-testid="narrowed-dot"
@@ -894,6 +921,11 @@ function AnchoredMenu({ icon: Icon, current, label, active, children }: {
               <div className="pt-0.5 px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted/60">
                 {label} · {current}
               </div>
+              {note && (
+                <p className="mx-1 mb-1 max-w-[260px] rounded-lg px-2 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-100 bg-amber-500/[0.12]">
+                  {note}
+                </p>
+              )}
               {children(close)}
             </motion.div>
           )}

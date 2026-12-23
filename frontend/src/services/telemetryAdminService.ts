@@ -61,10 +61,28 @@ export interface ToursSummary {
 }
 
 
+/** One kind of error a part of the app reported: where, what, and how often. */
+export interface ClientErrorRow {
+    surface: string
+    name: string
+    message: string
+    count: number
+}
+
+/** Errors parts of the app caught and reported (today the new Graph canvas). */
+export interface ClientErrorsSummary {
+    total: number
+    bySurface: { surface: string; count: number }[]
+    /** The most frequent, most first. */
+    top: ClientErrorRow[]
+}
+
 export interface TelemetrySummary {
     helpful: HelpfulSummary
     contentGaps: ContentGap[]
     tours: ToursSummary
+    /** Optional — absent from summaries produced before client errors were reported. */
+    clientErrors?: ClientErrorsSummary
     totalEvents: number
     windowDays: number
 }

@@ -9,14 +9,17 @@
  * those specs assert on the surface, because there is nowhere else for
  * that state to live.
  */
-import { act, render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_QUICK } from '@/components/canvas/search/session/quickPredicate'
+import {
+  DEFAULT_QUICK, WORDS_BY_CONTAINS_NOTE, type QuickQuery,
+} from '@/components/canvas/search/session/quickPredicate'
 import { ViewSearchSessionContext } from '@/components/canvas/search/session/ViewSearchSessionContext'
 import type { ViewSearchSession } from '@/components/canvas/search/session/useViewSearchSessionController'
 import type { PanelView } from '@/hooks/useAdvancedSearch'
 import { stubAdvanced, stubSession } from '@/test/stubSearchSession'
+import { usePersonaStore } from '@/store/persona'
 import type { AncestorRef, SearchHit } from '@/types/search'
 
 import { HeaderSearch } from '../header/HeaderSearch'
@@ -177,6 +180,108 @@ describe('HeaderSearch — the box', () => {
     fireEvent.click(screen.getByRole('button', { name: /refine/i }))
 
     expect(session.refine).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('HeaderSearch — a canvas that searches names by words (the Graph board)', () => {
+  const BY_WORDS: QuickQuery = { ...DEFAULT_QUICK, lookIn: 'name', match: 'fulltext' }
+
+  function byWords(over: Partial<ViewSearchSession> = {}) {
+    return stubSession({ quick: BY_WORDS, defaultQuick: BY_WORDS, ...over })
+  }
+
+  /** A run of the box's search by words, answered with these notes. */
+  function answeredWith(notes: string[], over: Partial<ViewSearchSession> = {}) {
+    return byWords({
+      quick: { ...BY_WORDS, text: 'ledg ent' },
+      resultMatchesQuick: true,
+      advanced: stubAdvanced({
+        view: resultsView({
+          candidateCount: 3, truncated: false, hits: [], scopeDiagnostics: { notes },
+        }),
+        runState: { hash: 'h1' } as never,
+      }),
+      ...over,
+    })
+  }
+
+  // Its default is narrower than everything by Contains, so the way back to
+  // that is in sight for every reader, not only a Technical one.
+  it('shows Look in and Match to a Business reader, unmarked at its default', () => {
+    usePersonaStore.setState({ mode: 'business' })
+    renderBox(byWords())
+
+    const match = screen.getByRole('button', { name: 'Match: Words' })
+    const lookIn = screen.getByRole('button', { name: 'Look in: Name' })
+    expect(match.querySelector('[data-testid="narrowed-dot"]')).toBeNull()
+    expect(lookIn.querySelector('[data-testid="narrowed-dot"]')).toBeNull()
+  })
+
+  it('offers Words first, then the four plain modes', () => {
+    const session = byWords()
+    renderBox(session)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Match: Words' }))
+    const menu = screen.getByRole('dialog', { name: 'Match' })
+    expect(within(menu).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Words', 'Contains', 'Starts with', 'Ends with', 'Is exactly',
+    ])
+
+    fireEvent.click(within(menu).getByRole('button', { name: 'Contains' }))
+    expect(session.setQuick).toHaveBeenCalledWith({ match: 'substring' })
+  })
+
+  it('marks a search widened off its default', () => {
+    renderBox(byWords({ quick: { ...BY_WORDS, lookIn: 'everything', match: 'substring' } }))
+
+    expect(screen.getByRole('button', { name: 'Match: Contains' })
+      .querySelector('[data-testid="narrowed-dot"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Look in: Everything' })
+      .querySelector('[data-testid="narrowed-dot"]')).not.toBeNull()
+  })
+
+  it('says on Match when the answer matched each word anywhere in a name', () => {
+    renderBox(answeredWith([WORDS_BY_CONTAINS_NOTE]))
+
+    const match = screen.getByRole('button', { name: 'Match: Words' })
+    expect(match.querySelector('[data-testid="setting-note-dot"]')).not.toBeNull()
+
+    fireEvent.click(match)
+    expect(within(screen.getByRole('dialog', { name: 'Match' }))
+      .getByText(WORDS_BY_CONTAINS_NOTE)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the answer carries no such note', answeredWith([])],
+    ['the answer is to another search than the box holds', answeredWith(
+      [WORDS_BY_CONTAINS_NOTE], { resultMatchesQuick: false },
+    )],
+    ['the box no longer searches by words', answeredWith(
+      [WORDS_BY_CONTAINS_NOTE], { quick: { ...BY_WORDS, text: 'ledg ent', match: 'prefix' } },
+    )],
+  ])('says nothing when %s', (_label, session) => {
+    renderBox(session)
+    expect(screen.queryByTestId('setting-note-dot')).toBeNull()
+  })
+})
+
+
+describe('HeaderSearch — a canvas that searches everything by Contains', () => {
+  it('shows a Business reader neither menu', () => {
+    usePersonaStore.setState({ mode: 'business' })
+    renderBox(stubSession())
+
+    expect(screen.queryByRole('button', { name: /^Match:/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Look in:/ })).toBeNull()
+  })
+
+  it('offers no Words', () => {
+    renderBox(stubSession())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Match: Contains' }))
+    expect(within(screen.getByRole('dialog', { name: 'Match' }))
+      .queryByRole('button', { name: 'Words' })).toBeNull()
   })
 })
 

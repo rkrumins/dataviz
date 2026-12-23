@@ -28,6 +28,10 @@
     "harness:scale": "node scripts/scale-shot.mjs",
     "harness:conversations": "node scripts/conversations-shot.mjs",
     "harness:property-manager": "node scripts/property-manager-shot.mjs",
+    "harness:graph": "node scripts/graph-shot.mjs",
+    "harness:graph:build": "vite build -c vite.harness.config.ts",
+    "harness:graph:prod": "vite build -c vite.harness.config.ts && vite preview -c vite.harness.config.ts",
+    "harness:graph:scale": "node scripts/graph-scale.mjs",
     "probe:drawer": "node scripts/app-probe-drawer.mjs",
     "probe:fold": "node scripts/app-probe-fold.mjs",
     "probe:ghosts": "node scripts/app-probe-ghosts.mjs"
@@ -97,6 +101,7 @@
     "@types/react-grid-layout": "^2.1.0",
     "@vitejs/plugin-react": "^6.1.2",
     "autoprefixer": "^10.6.1",
+    "axe-core": "^4.14.1",
     "eslint": "^10.12.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.7",

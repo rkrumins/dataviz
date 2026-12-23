@@ -8,9 +8,10 @@ and everything that touches it — clear, grouped, and searchable — no matter 
 large or zoomed-out the canvas is. Think of it as the Context View for a node:
 click, and the picture is laid out for you.
 
-> **Before you start:** the Lens works in Context Views. If **Focus Lens** is
-> missing from the view's header, your administrator has turned off **Lineage
-> trace** in **Administration → Features**.
+> **Before you start:** the Lens works in Context Views, and in Graph views
+> on [the new Graph canvas](/guide/graph-board) (a preview). If **Focus Lens**
+> is missing from the view's header, your administrator has turned off
+> **Lineage trace** in **Administration → Features**.
 
 **Most common tasks:**
 

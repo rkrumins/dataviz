@@ -272,6 +272,13 @@ describe('GraphCanvas toolbar — Technical view', () => {
     expect(screen.getByRole('button', { name: 'Edge Details' })).toBeInTheDocument()
   }, 20000)
 
+  it('starts with LOD off, so zooming never opens or closes entities', async () => {
+    await mount(GraphCanvas, 'graph', 'technical')
+    await waitFor(() => { if (!graphCard('orders')) throw new Error('no cards yet') }, { timeout: 4000 })
+    expect(button('LOD Off')).toBeInTheDocument()
+    expect(button('LOD On')).toBeNull()
+  }, 20000)
+
   it('Display adds the entity IDs switch, the one that hides each card’s ID', async () => {
     await mount(GraphCanvas, 'graph', 'technical')
     const ids = within(await openDisplay()).getByRole('switch', { name: /Show entity IDs/ })

@@ -41,12 +41,28 @@ const NOTICES = [
   '<TraceWalkIndicator',
   '<ConnectModePill',
   '<NarrowChip',
+  // Its data banners, which the Graph board shows too.
+  '<CanvasDataBanners',
+]
+
+/** The data banners, as they appear in CanvasDataBanners — every one of them in flow. */
+const BANNERS = [
   'data-testid="lineage-catching-up"',
   'data-testid="canvas-summaries-banner"',
   'data-testid="canvas-read-pressure-banner"',
   'data-testid="canvas-provider-reconnecting-banner"',
   '<StaleDataBanner',
   '<SubsetIssueBanner',
+]
+
+/** Everything the Graph board says at its top, as it appears in its source. */
+const BOARD_NOTICES = [
+  '{providerPill}',
+  '<TraceWalkIndicator',
+  // The connect pill's slot: BoardConnect owns the pill's state, and portals it here.
+  'ref={setConnectSlot}',
+  '<BoardTrail',
+  '<CanvasDataBanners',
 ]
 
 /** Every occurrence of `needle` that is NOT between the stack's open and close tags. */
@@ -103,6 +119,14 @@ describe('the top of the Context View is one status stack', () => {
     }
   })
 
+  it('its data banners are all there, each in flow', () => {
+    const banners = read('components/canvas/context-view/CanvasDataBanners.tsx')
+    for (const banner of BANNERS) {
+      expect(banners.includes(banner), `${banner} is still rendered`).toBe(true)
+    }
+    expect(selfPlaced(banners), HOW_TO_FIX).toEqual([])
+  })
+
   it('the columns sit on the canvas rung, under the stack', () => {
     expect(cvc).toMatch(/className="flex h-full min-h-0 relative z-canvas /)
   })
@@ -138,5 +162,40 @@ describe('the top of the Context View is one status stack', () => {
     expect(outsideStack(fixture, '<NarrowChip')).toHaveLength(1)
     expect(outsideStack(fixture, '{providerPill}')).toEqual([])
     expect(selfPlaced('<div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex">')).toHaveLength(1)
+  })
+})
+
+describe('the top of the Graph board is the same status stack', () => {
+  const gec = read('components/canvas/graph/GraphExplorerCanvas.tsx')
+
+  it('renders the stack, inside the canvas body below the toolbar, above the board', () => {
+    const body = gec.indexOf('data-canvas-body')
+    expect(body, 'the canvas body').toBeGreaterThan(0)
+    expect(gec.indexOf('<CanvasStatusStack'), 'the stack opens inside the body').toBeGreaterThan(body)
+    expect(gec.indexOf('<CanvasToolRow'), 'the toolbar comes first').toBeLessThan(body)
+    expect(gec.indexOf('<GraphBoard'), 'the board comes after the stack').toBeGreaterThan(gec.indexOf('</CanvasStatusStack>'))
+  })
+
+  it('every notice at the top is inside it', () => {
+    for (const notice of BOARD_NOTICES) {
+      expect(gec.includes(notice), `${notice} is still rendered by the board`).toBe(true)
+      expect(outsideStack(gec, notice), `${notice}: ${HOW_TO_FIX}`).toEqual([])
+    }
+  })
+
+  it('the connect pill and the trail place themselves nowhere', () => {
+    const connect = read('components/canvas/graph/edit/BoardConnect.tsx')
+    expect(connect).toMatch(/createPortal\(\s*<ConnectModePill/)
+    expect(selfPlaced(connect), HOW_TO_FIX).toEqual([])
+    // The trail is no React Flow panel any more: it would sit under the pills, at its own top.
+    const trail = read('components/canvas/graph/chrome/BoardTrail.tsx')
+    expect(trail).not.toMatch(/<Panel\b/)
+    expect(selfPlaced(trail), HOW_TO_FIX).toEqual([])
+  })
+
+  it('the router hands it the provider pill, and floats no view badge over it', () => {
+    const router = read('components/canvas/CanvasRouter.tsx')
+    expect(router).toMatch(/const pillInCanvas = CanvasComponent === ReferenceModelCanvas \|\| CanvasComponent === GraphExplorerCanvas/)
+    expect(router).toMatch(/CanvasComponent !== GraphExplorerCanvas\s*&& layoutType !== 'graph'/)
   })
 })

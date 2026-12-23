@@ -41,7 +41,7 @@ from backend.app.services.versioning.bootstrap_worker import (
     _dupe_repoint_cypher,
     _dupe_self_loop_cypher,
 )
-from backend.common.derived_artifacts import is_derived_label
+from backend.common.derived_artifacts import HELPER_NODE_KEYS, is_derived_label
 from backend.common.providers.identity import quote_property
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,10 @@ logger = logging.getLogger(__name__)
 #: Nodes read per candidate statement (an ID band of one label), and groups merged per batch.
 WINDOW = 50_000
 BATCH = 500
+
+#: What a copy never gives its original: the projector's fingerprint, and the board's helpers,
+#: which count the copy's own relationships, not the original's.
+_NOT_CARRIED = frozenset({"gvHash", *HELPER_NODE_KEYS})
 
 
 @dataclass
@@ -205,7 +209,8 @@ async def _stamped_originals(provider, batch: List[DuplicateGroup], summary: Dic
 
 async def _carry_properties(provider, ready: List[dict]) -> int:
     """Onto each original, the properties only its copies hold — never ``gvHash``: an original
-    without the projector's fingerprint is rewritten from history by its next full reconcile."""
+    without the projector's fingerprint is rewritten from history by its next full reconcile; nor
+    the board's helpers (:data:`_NOT_CARRIED`)."""
     carried = 0
     for label, rows in _discarded_by_label(ready).items():
         kept = {g["urn"]: g["kept"][0] for g in ready}
@@ -221,7 +226,7 @@ async def _carry_properties(provider, ready: List[dict]) -> int:
             held.setdefault(int(wid), set(okeys or ()))
             mine = props.setdefault(int(wid), {})
             for k, v in (dprops or {}).items():
-                if k != "gvHash" and k not in held[int(wid)] and k not in mine:
+                if k not in _NOT_CARRIED and k not in held[int(wid)] and k not in mine:
                     mine[k] = v
         writes = [{"urn": next(g["urn"] for g in ready if g["kept"][0] == wid), "wid": wid, "props": p}
                   for wid, p in props.items() if p]

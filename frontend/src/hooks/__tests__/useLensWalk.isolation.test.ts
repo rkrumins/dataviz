@@ -184,9 +184,9 @@ describe('the failure flag is the walk’s own, whichever leg lands last', () =>
 
 describe('the trace dock’s notice speaks only for a failed step or the checkpoint', () => {
   // Source-level, the idiom of `dataLoadsDockWiring.test.ts`: this feed
-  // cannot be reached in jsdom without mounting the whole canvas.
-  const canvas = readFileSync(
-    resolve(__dirname, '../../components/canvas/context-view/ContextViewCanvas.tsx'), 'utf8')
+  // cannot be reached in jsdom without mounting the whole canvas. It is the
+  // dock adapter's, which the Context View and the Graph board both call.
+  const canvas = readFileSync(resolve(__dirname, '../lib/nativeDockTrace.ts'), 'utf8')
 
   it('is not raised by the model merely owing more (which is every normal walk)', () => {
     const at = canvas.indexOf('lineageResult: null,')

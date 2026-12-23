@@ -123,6 +123,18 @@ export interface ExpandBelowDeps extends ExpandTree {
   firstPageSize?: (id: string) => number
   /** A row's name, for the progress toast. */
   labelOf: (id: string) => string
+  /** "Open the next level" is budgeted too, not only "All levels": a wide
+   *  level opens in batches that fit before the next checkpoint, and asks
+   *  there. Absent: a level opens whole. */
+  budgetEachLevel?: boolean
+  /** A level's containers in the order to open them (nearest the reader
+   *  first, say). Absent: as found. */
+  order?: (ids: readonly string[]) => readonly string[]
+  /** How many more cards the canvas can draw, and about how many opening a
+   *  container draws: a batch stops where the canvas would be full, and the
+   *  run ends there. Absent: no limit. */
+  drawRoom?: () => number
+  drawCost?: (id: string) => number
 }
 
 /** A run waiting at a checkpoint: what its prompt says, for the canvas's own controls. */
@@ -169,9 +181,15 @@ interface Run {
   startCount: number
   checkpointBase: number
   paused: boolean
+  /** The canvas had no room for the rest: the run ends once what fitted lands. */
+  full: boolean
 }
 
 let runSeq = 0
+
+/** What a run that filled the canvas says. */
+const fullMessage = (deps: ExpandBelowDeps, run: Run) =>
+  `Opened what fits inside ${run.subject}${loadedSoFar(deps, run)} — the board is full: focus inside a container to open more of it`
 
 /** " · 1,240 loaded", once the run has loaded anything. */
 function loadedSoFar(deps: ExpandBelowDeps, run: Run): string {
@@ -231,18 +249,36 @@ export function useExpandBelow(deps: ExpandBelowDeps) {
     if (level.depth !== run.depth) run.levels += 1
     run.depth = level.depth
     run.settled = false
-    // "All levels": no more of a wide level at once than fits before the next
-    // checkpoint — the rest is still the shallowest closed level next time.
-    let ids = level.ids
-    if (run.all && !run.everything) {
+    // "All levels" (and, budgeted, one level): no more of a wide level at
+    // once than fits before the next checkpoint — the rest is still the
+    // shallowest closed level next time.
+    let ids = d.order ? [...d.order(level.ids)] : level.ids
+    if ((run.all || d.budgetEachLevel) && !run.everything) {
       let budget = CHECKPOINT_EVERY - (d.loadedCount() - run.checkpointBase)
       const batch: string[] = []
-      for (const id of level.ids) {
+      for (const id of ids) {
         if (batch.length > 0 && budget <= 0) break
         batch.push(id)
         if (d.childrenOf(id).length === 0) budget -= Math.max(1, d.firstPageSize?.(id) ?? 1)
       }
       ids = batch
+    }
+    // No more than the canvas can draw: what does not fit stays closed.
+    if (d.drawRoom) {
+      let room = d.drawRoom()
+      const fits: string[] = []
+      for (const id of ids) {
+        const cost = Math.max(1, d.drawCost?.(id) ?? 1)
+        if (cost > room) break
+        fits.push(id)
+        room -= cost
+      }
+      if (fits.length < ids.length) run.full = true
+      if (fits.length === 0) {
+        finish(run, fullMessage(d, run), 'info')
+        return
+      }
+      ids = fits
     }
     // One expansion update for the whole level (or batch); a first page only
     // where nothing is loaded yet.
@@ -281,14 +317,18 @@ export function useExpandBelow(deps: ExpandBelowDeps) {
     if (run.wave.some((id) => deps.loading.has(id))) return
     run.settled = false
     const d = depsRef.current
-    if (!run.all) {
+    if (run.full) {
+      finish(run, fullMessage(d, run), 'info')
+      return
+    }
+    // One level: done — or, opened in batches, done once none of it is closed.
+    const rest = run.all || d.budgetEachLevel ? nextLevel(run.roots, d) : null
+    if (!run.all && !(rest && rest.ids.length > 0 && rest.depth === run.depth)) {
       finish(run, `Opened level ${(run.depth + 1).toLocaleString()} inside ${run.subject}${loadedSoFar(d, run)}`)
       return
     }
     // A checkpoint — unless the reader chose everything, or nothing is left to ask about.
-    const level = !run.everything && d.loadedCount() - run.checkpointBase >= CHECKPOINT_EVERY
-      ? nextLevel(run.roots, d)
-      : null
+    const level = !run.everything && d.loadedCount() - run.checkpointBase >= CHECKPOINT_EVERY ? rest : null
     if (level && level.ids.length > 0) {
       run.paused = true
       const left = level.ids.length
@@ -337,6 +377,7 @@ export function useExpandBelow(deps: ExpandBelowDeps) {
       checkpointBase: count,
       paused: false,
       everything: false,
+      full: false,
     }
     runRef.current = run
     setRunning(true)

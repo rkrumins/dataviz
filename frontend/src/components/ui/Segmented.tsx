@@ -20,7 +20,8 @@ export function Segmented<T extends string>({ options, value, onChange, label, s
   onChange: (value: T) => void
   /** The group's accessible name. */
   label: string
-  size?: 'sm' | 'md'
+  /** sm: h-6 · md: h-8 · lg: h-8 in a toolbar's type scale (text-sm, 16px icons). */
+  size?: 'sm' | 'md' | 'lg'
   className?: string
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([])
@@ -41,7 +42,8 @@ export function Segmented<T extends string>({ options, value, onChange, label, s
 
   return (
     <div role="radiogroup" aria-label={label}
-      className={cn('inline-flex w-fit h-fit max-w-full items-center gap-0.5 p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.05]',
+      className={cn('inline-flex w-fit h-fit max-w-full items-center gap-0.5 p-0.5 bg-black/[0.05] dark:bg-white/[0.05]',
+        size === 'lg' ? 'rounded-xl' : 'rounded-lg',
         // Wider than its room (a phone): it scrolls sideways, and no option squeezes or wraps.
         'overflow-x-auto overflow-y-hidden custom-scrollbar', className)}>
       {options.map((o, i) => {
@@ -62,11 +64,11 @@ export function Segmented<T extends string>({ options, value, onChange, label, s
               'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors duration-150',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-lineage/40',
               'disabled:opacity-40 disabled:cursor-not-allowed',
-              size === 'sm' ? 'h-6 px-2 text-[11px]' : 'h-8 px-3 text-xs',
+              size === 'sm' ? 'h-6 px-2 text-[11px]' : size === 'md' ? 'h-8 px-3 text-xs' : 'h-8 px-3 text-sm rounded-lg',
               on ? 'bg-canvas-elevated text-ink shadow-sm' : 'text-ink-secondary hover:text-ink',
             )}
           >
-            {Icon && <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden />}
+            {Icon && <Icon className={cn('shrink-0', size === 'lg' ? 'w-4 h-4' : 'w-3.5 h-3.5')} aria-hidden />}
             {o.label}
             {o.count !== undefined && (
               <span className="tabular-nums text-[10px] font-semibold text-ink-secondary">

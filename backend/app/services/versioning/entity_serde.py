@@ -25,6 +25,7 @@ import json
 import math
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from backend.common.derived_artifacts import HELPER_NODE_KEYS
 from backend.common.models.graph import GraphEdge, GraphNode
 
 # The edge payload/row ENVELOPE — never user properties. Any OTHER top-level key on a legacy
@@ -155,9 +156,11 @@ def payload_to_node(entity_id: str, payload: Mapping) -> GraphNode:
 # --------------------------------------------------------------------------------------------- #
 
 #: A source node's keys that are the PLATFORM's derived bookkeeping, never a person's data: the
-#: copy leaves them out (the projector derives them again).
+#: copy leaves them out (the projector derives them again). The board's helpers among them, which a
+#: key the platform once owned carries.
 SOURCE_DERIVED_NODE_KEYS = frozenset({
     "gvHash", "searchableText", "level", "levelDigest", "childCount", "urnSource", "nameSource",
+    *HELPER_NODE_KEYS,
 })
 #: Where the copy keeps a source property whose name the platform keeps for itself.
 SOURCE_KEY_PREFIX = "__src."

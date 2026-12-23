@@ -17,6 +17,8 @@ interface ErrorBoundaryProps {
   resetKeys?: unknown[]
   /** Render the error fallback UI */
   fallback: (error: Error, reset: () => void) => ReactNode
+  /** Called once for each error caught, with where in the tree it was thrown (to report it). */
+  onError?: (error: Error, info: ErrorInfo) => void
 }
 
 interface ErrorBoundaryState {
@@ -33,6 +35,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[ErrorBoundary] Caught render error:', error, info.componentStack)
+    this.props.onError?.(error, info)
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps) {

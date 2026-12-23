@@ -65,6 +65,7 @@ export function stubSession(over: Partial<ViewSearchSession> = {}): ViewSearchSe
     const session: ViewSearchSession = {
         viewId: 'view-1',
         quick: DEFAULT_QUICK,
+        defaultQuick: DEFAULT_QUICK,
         setQuick: vi.fn(),
         runNow: vi.fn(),
         clearQuery: vi.fn(),

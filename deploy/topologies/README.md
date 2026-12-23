@@ -27,7 +27,7 @@ pytest backend/tests/integration/test_topologies.py -v
 ## Standalone, no auth (and the stale-credential self-heal)
 
 ```bash
-docker run -d --name falkordb-noauth -p 6379:6379 falkordb/falkordb:v4.18.11
+docker run -d --name falkordb-noauth -p 6379:6379 falkordb/falkordb:v4.22.6
 
 # no credentials — the common dev/k8s shape
 FALKORDB_TEST_MODE=standalone FALKORDB_TEST_HOST=127.0.0.1 \
@@ -109,7 +109,7 @@ In production the same mapping rides `falkordbConnection.addressRemap`
 
 | Mode | Auth | TLS | Harness | Extra env |
 |---|---|---|---|---|
-| standalone | none | no | `docker run falkordb/falkordb:v4.18.11` | — |
+| standalone | none | no | `docker run falkordb/falkordb:v4.22.6` | — |
 | standalone | none (stale creds configured) | no | same | `FALKORDB_TEST_PASSWORD=anything` (self-heal) |
 | standalone | requirepass | yes | `docker-compose.falkordb-standalone-tls.yml` | `FALKORDB_TEST_TLS=1` + CA |
 | sentinel | requirepass + masterauth | no | `docker-compose.falkordb-sentinel.yml` | — |

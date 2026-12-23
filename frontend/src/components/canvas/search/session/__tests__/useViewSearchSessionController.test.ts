@@ -65,6 +65,8 @@ vi.mock('@/hooks/useAdvancedSearch', () => ({
 import { SEARCH_OPTIONS } from '@/components/canvas/search/searchOptions'
 import { useSearchStore } from '@/store/searchStore'
 
+import { DEFAULT_QUICK, type QuickQuery } from '../quickPredicate'
+
 import {
     ROW_SEARCH_IDLE,
     ViewRowSearchContext,
@@ -484,6 +486,75 @@ describe('useViewSearchSessionController — panel', () => {
         act(() => { result.current.togglePanel() })
         expect(result.current.panelOpen).toBe(false)
         expect(result.current.refineOpen).toBe(false)
+    })
+})
+
+
+describe('useViewSearchSessionController — a canvas\'s own default', () => {
+    // The Graph board searches names by words; every other canvas keeps
+    // DEFAULT_QUICK (everything, by Contains).
+    const BY_WORDS: QuickQuery = { ...DEFAULT_QUICK, lookIn: 'name', match: 'fulltext' }
+
+    function renderByWords() {
+        return renderHook(() => useViewSearchSessionController({
+            viewId: VIEW_ID, layers: [], assignments: {}, ...canvas, defaultQuick: BY_WORDS,
+        }))
+    }
+
+    it('says which default it holds — DEFAULT_QUICK when the canvas names none', () => {
+        expect(renderSession().result.current.defaultQuick).toEqual(DEFAULT_QUICK)
+        expect(renderByWords().result.current.defaultQuick).toEqual(BY_WORDS)
+    })
+
+    it('starts on it, and runs it: the words of names', () => {
+        const { result } = renderByWords()
+        expect(result.current.quick).toEqual(BY_WORDS)
+
+        act(() => { result.current.setQuick({ text: 'ledg ent' }) })
+        act(() => { vi.advanceTimersByTime(300) })
+        expect(mocks.runPredicate).toHaveBeenCalledWith(
+            { kind: 'text', target: 'name', value: 'ledg ent', match: 'fulltext' },
+            SEARCH_OPTIONS,
+        )
+    })
+
+    it('a Clear goes back to it, not to the other canvases\' default', () => {
+        const { result } = renderByWords()
+        act(() => { result.current.setQuick({ text: 'cust', lookIn: 'description' }) })
+        expect(result.current.quick).toMatchObject({ lookIn: 'description', match: 'substring' })
+
+        act(() => { result.current.clearQuery() })
+        expect(result.current.quick).toEqual(BY_WORDS)
+    })
+
+    it('a view switch goes back to it as well', () => {
+        const { result, rerender } = renderHook(
+            ({ viewId }) => useViewSearchSessionController({
+                viewId, layers: [], assignments: {}, ...canvas, defaultQuick: BY_WORDS,
+            }),
+            { initialProps: { viewId: 'view-A' } },
+        )
+        act(() => { result.current.setQuick({ text: 'cust', lookIn: 'everything' }) })
+        rerender({ viewId: 'view-B' })
+        expect(result.current.quick).toEqual(BY_WORDS)
+    })
+
+    it('Words looks in names, whichever way it is chosen', () => {
+        const { result } = renderSession()
+        act(() => { result.current.setQuick({ match: 'fulltext' }) })
+        expect(result.current.quick).toMatchObject({ lookIn: 'name', match: 'fulltext' })
+
+        act(() => { result.current.setQuick({ lookIn: 'tags' }) })
+        expect(result.current.quick).toMatchObject({ lookIn: 'tags', match: 'substring' })
+    })
+
+    it('a patch handed to Enter is held to the same rule', () => {
+        const { result } = renderByWords()
+        act(() => { result.current.runNow({ text: 'cust', lookIn: 'description' }) })
+        expect(mocks.runPredicate).toHaveBeenCalledWith(
+            { kind: 'text', target: 'description', value: 'cust', match: 'substring' },
+            SEARCH_OPTIONS,
+        )
     })
 })
 

@@ -22,10 +22,11 @@ Every workflow lives in `.github/workflows/`. **Fails your PR?** says whether a 
 | Workflow | Runs on | What it runs | Fails your PR? |
 |---|---|---|---|
 | **backend-tests** (`backend-tests.yml`) | Every pull request; pushes to `main` | **Backend connectivity + provider suite (required)**: the unit tests selected by keyword (FalkorDB, Redis, providers, aggregation, insights and more), then every file named in `backend/tests/ci-required-files.txt`. Python 3.11. | Yes |
-| | | **Live FalkorDB pipeline (informational)**: the aggregation rebuild and the search engine against a real FalkorDB v4.18.11 | No — `continue-on-error` |
+| | | **Live FalkorDB pipeline (informational)**: the aggregation rebuild and the search engine against a real FalkorDB v4.22.6 | No — `continue-on-error` |
 | | | **Versioned graph against Postgres + FalkorDB (import and export required)**: the `GRAPHVER_E2E` suite against real Postgres, FalkorDB and Redis. The import and export files (`backend/tests/ci-import-export-e2e-files.txt`) run first; then the rest of `backend/tests/ci-versioning-e2e-files.txt` | Yes, for the import and export files; the rest is `continue-on-error` |
 | | | **Full backend suite (informational)**: every unit test (`-m "not integration"`) | No — `continue-on-error` |
 | **frontend-tests** (`frontend-tests.yml`) | Every pull request; pushes to `main` | **Frontend unit suite (required)**: `npx vitest run`, which includes the documentation checks. Node 20. | Yes |
+| **graph-scale** (`graph-scale.yml`) | Every pull request; manual runs; nightly. On a pull request that changes none of what it measures (the new Graph canvas, the canvas store, the hydration hook, the board's harness, its budgets and this workflow), it passes at once and says so, so it can be a required check | **Graph board at scale**: `npm run harness:graph:scale` on the harness's production build. A settled step with overlapping cards, the page throwing, the board holding more than its heap budget (after the 300-step churn, and with 100,000 entities loaded; its stand-in server's caches dropped), or a timing past its CI ceiling (`ci` in `graph-budgets.json`: the larger of the target and the worst of 24 CI runs plus 25%, so it catches a regression on CI's runners) fails it. Timings are recorded, uploaded as `scale-results.json` and printed as met or missed against the scale phase's targets (`graph-budgets.json`; a miss agreed with the maintainer, listed there under `missed`, prints as an agreed miss while it stays within the worst run agreed, as the [release criteria](/docs/graph-board-release) record), never gated: a shared runner's timings are too noisy, so the release bar is a local run on the production build. The nightly run (a schedule, which GitHub runs from the default branch only, or a manual run with `nightly`) runs the churn for 1,000 steps seeded with the day's date, and the board's property tests 500 times (`GX_PROP_RUNS=500`) | Yes |
 | **Guards** (`alembic-guards.yml`) | Pull requests to `main`; pushes to `main` | **Revision ids fit alembic_version(32)**: migration revision ids are 32 characters or fewer, the migration chain ends in one head, the lineage record (`backend/alembic/other_lines.json`) reaches this chain, the upgrade Job's recovery is off in every deployment's defaults and on in the dev presets, and every column `init_aggregation_db` adds has a migration. **A merge keeps every database's place in the migration chain**: no revision `main` has is dropped or given new parents, and no revision a branch pushed comes in with other parents; a changed file of a migration `main` has is flagged as a warning (see `docs/MIGRATIONS.md`). **Every feature flag is really wired**: each switch's declared gates exist. **Configuration reference matches the code**: `docs/CONFIGURATION.md` matches the backend's environment-variable reads. Pure file parsing; seconds. | Yes |
 | **Schema** (`schema.yml`) | Pull requests to `main`; pushes to `main` | Against a real Postgres 16: **A fresh database installs at head**, **An existing database moves onto this PR** (built at the base branch's head, then upgraded; every step required; then squawk lints the SQL the PR's migrations ran, report-only), **The migration chain still replays from empty**, and **The upgrade Job places, refuses and recovers as it should** (`tests/test_upgrade_foreign_stamps.py`, `tests/test_upgrade_extras.py`). Each runs `verify-schema`; the fresh install also checks that the role and permission rows were seeded. | Yes |
 | **security-scan** (`security-scan.yml`) | Every pull request; pushes to `main`; Mondays 06:00 UTC; manual runs | `npm audit --audit-level=high` for `frontend` and `landing`; `pip-audit` on both backend requirement files; a Trivy filesystem scan for fixable HIGH and CRITICAL vulnerabilities; a Trivy configuration scan | Yes, except the configuration scan, which only reports |
@@ -125,9 +126,27 @@ RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 \
   python -m pytest tests/integration/test_aggregation_pipeline_live.py -q
 ```
 
-CI runs `test_search_semantics_live.py`, `test_search_engine_live.py`, `test_raw_properties_live.py` and `test_search_export_live.py` from the same folder the same way.
+CI runs the job's other live files the same way, each step naming its own (`live-engine` in `.github/workflows/backend-tests.yml`). The board's stored helpers have one step:
+
+```bash
+RUN_FALKOR_LIVE=1 FALKORDB_HOST=localhost FALKORDB_PORT=6379 python -m pytest \
+  tests/integration/test_board_helpers_live.py tests/integration/test_board_helpers_backfill_live.py \
+  tests/integration/test_board_stored_counts_live.py tests/integration/test_children_lineage_typed_live.py \
+  tests/integration/test_ancestor_chains_stored_live.py tests/integration/test_search_words_live.py -q
+```
+
+`test_board_helpers_live.py` is the churn test: 2,000 random windows of writes (`HELPERS_CHURN_WINDOWS` and `HELPERS_CHURN_SEED` change the run), after each of which every stored count must equal a recount. Tests that need a cache Redis use database 1 of the same server unless `BOARD_PLANS_CACHE_URL` names another. `test_helpers_keeper_live.py` also needs Postgres (`GRAPHVER_E2E=1`), so it runs with the versioned-graph files.
 
 > **Tip:** If your development stack is running, its FalkorDB already holds port 6379. Start the test one with `FALKORDB_PORT=6390 docker compose -f docker-compose.test.yml up -d falkordb` and pass `FALKORDB_PORT=6390` to the tests.
+
+The last step loads a key whose board helpers are trusted again, each way FalkorDB builds its indexes again (`GRAPH.COPY`, `DUMP` and `RESTORE`, `DEBUG RELOAD` and a restart), and checks the top level after each. Locally, `DEBUG RELOAD` runs only where the server allows debug commands (add `--enable-debug-command yes` to the service's `REDIS_ARGS`), and the restart only with a command for it; each is skipped otherwise:
+
+```bash
+FALKORDB_RESTART_CMD="docker restart synodic-test-falkordb" RUN_FALKOR_LIVE=1 \
+  python -m pytest tests/integration/test_board_roots_reload_live.py -q
+```
+
+Without Docker, load FalkorDB's v4.22.6 `falkordb-x64.so` release asset into a `redis-server` 8 (the recipe is in `docker-compose.test.yml`). `falkordblite` 0.10.0 bundles FalkorDB 4.18.3, whose indexes lose their zero entries when they are built again: there the board reads its top level walking parents, and the reload test expects the index to come back short rather than whole.
 
 ### Frontend unit suite
 
@@ -139,6 +158,39 @@ npx vitest run src/components/docs/docsIntegrity.test.ts   # one file
 ```
 
 The suite runs in jsdom with `src/test/setup.ts` and a 20-second per-test timeout (`frontend/vite.config.ts`). Every test starts in the Technical view, which `setup.ts` sets, so the full toolset is on screen; a test of the Business view sets `usePersonaStore.setState({ mode: 'business' })` in its own `beforeEach`, or inline. The full run takes several minutes, so run the files you touched first. CI uses Node 20; the repository and the frontend image use Node 24 (`frontend/.nvmrc`).
+
+The new Graph canvas's property tests (`src/components/canvas/graph/__tests__/scale/`) draw random estates — deep chains, wide containers, shared folders, loops, an entity that holds itself — and random boards over them, and hold every arrangement to the no-overlap gate, the visible model to its rules, the store's order to changing nothing, and the navigator to listing every row once. Each runs 20 times in the required job; `GX_PROP_RUNS=500 npx vitest run src/components/canvas/graph/__tests__/scale` runs more, as the nightly **graph-scale** run does, and `GX_PROP_SEED=<seed>` replays a failure with the seed fast-check printed.
+
+### The new Graph canvas in a browser
+
+Three scripts drive the new Graph canvas (`graphExplorerEnabled`) in Chromium with real pointer presses. Each fails on overlapping cards, a card outside its frame, or a step that doesn't land, and writes screenshots to `frontend/.harness/` (ignored by git).
+
+| Script | What it drives | Run (in `frontend/`) |
+|---|---|---|
+| `scripts/graph-shot.mjs` | The harness page over a generated estate of millions of entities, with no back end: the visual fixtures. `edit`, `grip`, `connect`, `review` and `status` edit in a draft the harness opens on its view (`draft=1`), and never save. `rules` paints with display rules, `status` stacks a banner, pills and the dock, `empty` opens a blank model (`empty:failed`: one whose load failed), `filter` narrows a table's columns, `isolate` shows only what a search matches, `shortcuts` checks `?`, Esc and ⌘0, `alias` draws an entity two open containers hold once and a card in its place in the other (Islands and Tree; Flow draws it once), `pause` stops Open level at its checkpoint and goes on (its two landings, 2,000 and then 200 on a board drawing 2,000, print their longest task rather than meet the dev build's budget: `graph-scale` times such landings on the production build), and `map` checks the board's own map. `keyboard` tabs onto a card and checks its focus ring at three zooms, ↓ to the next card, Shift+F10's menu and Esc back to the card. `top`, `deep`, `navigator`, `keyboard` and `trace` also run axe over the page, and fail on a serious or critical finding; `KNOWN_AXE` names the findings in code the board shares and doesn't own (today the trace dock's three buttons named in other words than they show, shared with the Context View) | `npm run harness:graph` for all of them, or `node scripts/graph-shot.mjs deep tree:dark` for some |
+| `scripts/graph-scale.mjs` | The harness's production build over a scale estate of about 5.3 million entities; the **graph-scale** workflow runs it. `scale-churn` takes random steps — open, close, Show more, switch the arrangement, close all, go to an entity, focus inside, back out, drag a card in Islands — checking the gate at every settled step and counting, without gating, gliding cards that cross still ones; `--steps=N` sets how many, and `--seed=N` replays a run (each run prints its seed) | `npm run harness:graph:scale`, or `npm run harness:graph:scale -- scale-wide` |
+| `scripts/graph-live.mjs` | The real app: the API, FalkorDB with the demo seed and the dev server | `node scripts/graph-live.mjs` |
+
+`graph-live.mjs` sets up what it needs through the API, and does it again only where something is missing: the FalkorDB provider, a workspace over the `nexus_lineage` seed graph, its aggregation, version control on its data source, a Graph view made the way the view wizard makes one, a display rule on it that tints the datasets just inside SILVER, and the preview switch. It adopts the versioned graph onto a key the platform owns, where the projector keeps the stored helpers the board reads, and checks that the top level and every container's children read the same, in order and with their counts, as they did on the seed's own key (one way: a later run finds the graph adopted and compares the helpers' answers with themselves). Then it walks the board: the first screen, three levels opened, Islands, Flow and Tree, a search and its hit, a trace from that hit and back (the board as it was), the Types tab, Focus inside and back, a card dragged and the page reloaded, the view's default saved and cleared, Business and Technical, the rule's tint and chip on SILVER's datasets (and on nothing else), a dataset's columns filtered and cleared, Show only for a search and back to Highlight, ⌘0 and the list of keys (`?`), the keyboard (Tab onto the board's one tab stop, a card with a name and a focus ring; ↓ to the next card, selected; → to open a container and → again to step inside, ← back out and ← again to close it, each said in the board's status region; Shift+F10 for the card's menu and Esc back to the card; T on a row of the structure panel to trace it, and Esc out of the trace), and Open level twice, a level at a time. Last, it edits in a draft: a new draft from **Edit**, a dataset renamed with F2, one added with the builder and moved into another container by its grip, a link drawn from its handle, Review & Save, the page reloaded in the draft (all of it still there, marked saved), and the draft discarded (none of it on Published). Any console error or failed request (5xx) fails the walk; refusals (4xx) are listed for you to read. Before you run it:
+
+- The stack is up, with Vite on `http://localhost:5173` (or pass `--app=<url>`), and the demo graph seeded ([Developer Setup](/docs/setup#load-demo-data)). Run the API with `AUTH_COOKIE_SECURE=false` when you serve the app over plain http, or its cookies don't come back.
+- It signs in as `GRAPH_LIVE_EMAIL` (default `admin@nexuslineage.local`) with `GRAPH_LIVE_PASSWORD` (default `ADMIN_PASSWORD`). If the account must change its password first, set `GRAPH_LIVE_NEW_PASSWORD`; the script changes it once and signs in with it from then on.
+- The stats service is running if you want the Types tab's counts.
+- Once the walk has turned version control on, Postgres holds the graph and FalkorDB is a copy of it. If FalkorDB comes back empty after a restart, don't seed it again (the seed makes new ids, which the version history doesn't know): rebuild it from Postgres as an admin with `POST /api/v1/{ws_id}/versioning/graphs/{graph_id}/projection/rebuild`, and wait until `GET …/graphs/{graph_id}/watermark` reads fresh and idle.
+
+### The board's reads at scale
+
+`backend/scripts/bench_board_scale.py` seeds FalkorDB with the same scale estate the harness draws, then times the board's own requests at each number of readers you pass. It prints each request's p50 / p95 / max beside its target in `backend/scripts/board_budgets.json`. It starts its own FalkorDB (falkordblite) unless you pass `--host`. No workflow runs it. Run it on a quiet machine, from the repository root:
+
+```bash
+PYTHONPATH=. python backend/scripts/bench_board_scale.py --helpers --readers 1,4,8 --out board.json
+```
+
+- **The estate's size.** `--roots 10` seeds about 730,000 entities in well under a minute. Without `--roots` it seeds the whole estate: 5,326,381 entities and 6,129,904 relationships in about 10 minutes, and `--helpers` writes them in about 18 more. FalkorDB's process then holds about 10 GB, so give it a machine with 16 GB and nothing else running. The three levels of readers take about 45 minutes.
+- **`--helpers`** writes the board's stored helpers on the key first, so the reads use them. Leave it out to time the reads that count live.
+- **`--keep --data-dir <dir>`** keeps the seeded key. A later run with the same directory loads it instead of seeding, which is a restart: its load time is the report's `server.startS`.
+- **`--profile`** saves each statement's `GRAPH.PROFILE`.
+- **The engine.** falkordblite 0.10.0 runs FalkorDB 4.18.3, but the platform pins 4.22.6. To time 4.22.6, download `falkordb-x64.so` from FalkorDB's v4.22.6 release and name it in `FALKORDB_MODULE`.
 
 ### Documentation checks
 

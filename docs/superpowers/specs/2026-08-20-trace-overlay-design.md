@@ -32,7 +32,7 @@ Evidence-backed, not self-flagellation — each item is a design constraint belo
 - R2 **Fetch (revised per architecture review)**: a **focus-anchored coarse hop-1** first (the rollup edges incident to the focus's own card at the VIEW's anchor grain — "what feeds this item directly", instant), then the hands-free engine fills the **complete** leaf-grain closure in the background; expansions answer from memory; a lazy drill covers grains the model lacks; the ~25k-node ceiling asks once. The old roots+1 walk anchored at the graph ROOT is withdrawn: for a dashboard inside Tableau it returned *Tableau's* lineage, at a chrome grain the view cannot draw.
 - R3 **Placement (revised 22:15)**: **there is NO trace lane.** Everything traced is already in the view (the user's test view == the whole data source); a synthetic "unmapped" layer is a non-realistic artefact. Each traced chain is anchored at the **highest node the view itself places** (explicit assignment, stamped assignment, or a layer rule) — exactly where browse would put it — and ancestors above that anchor are not drawn (they are chrome, as in browse). A chain with no placeable node at ANY level is genuinely outside the view: it is COUNTED in the existing "outside this view" chip, never drawn in a fake lane. On a view that equals its source that count must be zero — if it is not, that is a placement bug to surface, not to hide.
 - R4 **Harness first.**
-- Standing: recursive Node⊃Node⊃Node containment; `childCount` counted from the graph, never the property; no "Keep walking" pedaling inside the ceiling; the capsule narrates; collapse is visual and re-rolls wires.
+- Standing: recursive Node⊃Node⊃Node containment; `childCount` counted from the graph, never the ingest-time property (amended in R6: where a key's board helpers are trusted, the stored `gxCc`, see §8.2); no "Keep walking" pedaling inside the ceiling; the capsule narrates; collapse is visual and re-rolls wires.
 
 ## 3. Architecture
 
@@ -148,10 +148,21 @@ proportional to what you have looked at, not to the graph.
 | Frontier tail | bulk drains, 200 seeds/request, per direction | ≤ 24 requests per 2,300 anchors (12 per direction; was 2,300) |
 | Containment | 400-pair chunks + chain synthesis on timeout | **never empty**; ≤ 2 s per chunk |
 | Drill on expand | structural `expandAggregated`, `nextLevel:null`; `_edges_between_sets_once` must be label-bucketed (it anchors with an unlabeled `urn IN` today) | ≤ 300 ms (measured 254 ms on the rollup path; raw fallback uncertified) |
-| `childCount` | live `count(child)` per batch, label-bucketed | included in the batch query; never the property |
+| `childCount` | live `count(child)` per batch, label-bucketed; the stored `gxCc` where a key's board helpers are trusted (amended, R6) | included in the batch query; never the ingest-time `childCount` property |
 | Cache | redis 300 s + LKG keyed on the full request | repeat traces serve in ms |
 Hard rule: no per-anchor request storms; the capsule counts requests and the
 harness asserts the request count per journey.
+
+**Amended in R6 (the Graph board at scale, PS3 decision 5).** The ruling stood because an
+ingest-time `childCount` drifts from the relationships. The stored count that replaces live
+counting on keys the platform owns is kept by three safeguards instead
+(`backend/app/services/versioning/board_helpers.py`):
+- the projector writes `gxCc` in the same statement as the containment relationship it counts;
+- an hourly drift check compares 1,000 sampled nodes with a recount;
+- any doubt (a difference, a write that doesn't keep the counts, `GRAPH_HELPERS_READS=0`) sends
+  the graph's reads back to live counts at once.
+
+The ingest-time `childCount` property is still never read.
 
 ### 8.3 Client model & view-model budgets
 - **Model**: deduped maps keyed by urn (nodes, parent pointer, children list,

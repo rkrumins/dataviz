@@ -18,7 +18,7 @@ Start the infrastructure first:
 docker compose up falkordb postgres
 
 # Or run FalkorDB standalone
-docker run -p 6379:6379 -p 3000:3000 falkordb/falkordb:latest
+docker run -p 6379:6379 -p 3000:3000 falkordb/falkordb:v4.22.6
 ```
 
 ---

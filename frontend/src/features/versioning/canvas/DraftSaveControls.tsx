@@ -14,15 +14,18 @@ const SEGMENT = 'flex items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] font-semi
 const SEGMENT_ON = 'text-ink/85 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.06]'
 const SEGMENT_OFF = 'text-ink-muted/40 dark:text-ink-muted/25 cursor-not-allowed'
 
-export function DraftSaveControls({ className }: { className?: string }) {
+/** `draftTotal`: what the canvas knows the draft holds, past the breakdown by type — a large draft's
+ *  total, known before its breakdown is counted (or where that count fails). */
+export function DraftSaveControls({ className, draftTotal = 0 }: { className?: string; draftTotal?: number }) {
   const pending = useStagedChangesStore((s) => s.changes.length)
   const pastCount = useStagedChangesStore((s) => s.past.length)
   const redoCount = useStagedChangesStore((s) => s.redoStack.length)
   // Nothing is undone under a save in flight (the ⌘Z shortcut holds the same rule).
   const saving = useStagedChangesStore((s) => s.applyStatus === 'applying')
   // What the draft already holds (saved edits, imports): with nothing staged, Review & Save publishes it.
-  const draftChangeCount = useBranchStore((s) => s.activeChangeSet
+  const counted = useBranchStore((s) => s.activeChangeSet
     ? s.activeChangeSet.counts.added + s.activeChangeSet.counts.modified + s.activeChangeSet.counts.removed : 0)
+  const draftChangeCount = Math.max(counted, draftTotal)
   const canUndo = !saving && (pending > 0 || pastCount > 0)
   const canRedo = !saving && redoCount > 0
   const store = useStagedChangesStore.getState

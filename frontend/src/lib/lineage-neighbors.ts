@@ -196,7 +196,7 @@ export function isCoarserGrain(
 export function deriveNeighborRecords(
   nodeId: string,
   edges: LineageEdge[],
-  nodeMap: Map<string, LineageNode>,
+  nodeMap: ReadonlyMap<string, LineageNode>,
   containmentEdgeTypes: string[],
 ): { incomingRecords: NeighborRecord[]; outgoingRecords: NeighborRecord[] } {
   const incoming: NeighborRecord[] = []

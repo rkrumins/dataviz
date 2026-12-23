@@ -102,6 +102,7 @@ export const DEFAULT_FEATURES: Record<string, unknown> = {
     viewMembershipEnabled: false,         // experimental preview (Focus) — ships OFF
     searchViewsEnabled: false,            // experimental preview (subset views) — ships OFF
     revisionViewerEnabled: false,         // experimental preview (past revisions) — ships OFF
+    graphExplorerEnabled: false,          // experimental preview (the new Graph canvas) — ships OFF
 }
 
 /** Last served values, cached so a returning visitor's first paint reflects the

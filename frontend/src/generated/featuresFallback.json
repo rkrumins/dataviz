@@ -1710,6 +1710,36 @@
       "dependsOn": [
         "versioningEnabled"
       ]
+    },
+    {
+      "key": "graphExplorerEnabled",
+      "name": "The new Graph canvas",
+      "description": "Open Graph views on the rebuilt canvas: it starts from the top-level entities and opens each one in place, its children drawn inside it, level by level; zooming changes only how much each card says, never what is open or where it sits.",
+      "category": "experimental",
+      "type": "boolean",
+      "default": false,
+      "options": null,
+      "helpUrl": "/guide/graph-board",
+      "adminHint": "Safe to switch on and off at any time: it decides which canvas a Graph view opens on. Try it on a view with deep containment (domains holding systems holding applications) before turning it on for everyone.",
+      "impactWhenOff": "Graph views open on the current Graph canvas, as before. Nothing saved in a view is changed either way. This is a preview; it ships off until you switch it on.",
+      "impactWhenOn": null,
+      "sortOrder": 7,
+      "deprecated": false,
+      "stage": "experimental",
+      "implemented": true,
+      "enforcedServerSide": true,
+      "posture": "capability",
+      "serverGates": [
+        "PUT /views/{view_id}/arrangement \u2014 a Graph view's default arrangement on the new Graph canvas"
+      ],
+      "uiSurfaces": [
+        "The rebuilt Graph canvas for Graph views: top level first, entities opened in place",
+        "Its Arrange menu: save the board as the view's default, go back to it, clear it"
+      ],
+      "stillAllowed": [
+        "Every Graph view, on the current Graph canvas"
+      ],
+      "dependsOn": []
     }
   ],
   "categories": [
@@ -1908,7 +1938,8 @@
     "placementContractEnabled": false,
     "viewMembershipEnabled": false,
     "searchViewsEnabled": false,
-    "revisionViewerEnabled": false
+    "revisionViewerEnabled": false,
+    "graphExplorerEnabled": false
   },
   "experimentalNotice": {
     "title": "Early access",

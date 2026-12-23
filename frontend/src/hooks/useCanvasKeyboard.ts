@@ -59,10 +59,14 @@ export interface CanvasKeyboardHandlers {
     onZoomPreset?: (level: 1 | 2 | 3) => void
     /** Open the Lineage Lens on the selected node (F) */
     onFocusLens?: () => void
+    /** Rename the selected entity in place (F2) — only canvases that pass it take the key */
+    onRename?: () => void
     /** Focus the view search box (/). */
     onFocusSearch?: () => void
     /** Toggle the search results panel (Cmd/Ctrl+Shift+F). */
     onToggleSearchPanel?: () => void
+    /** List the canvas's keys (?) — only canvases that pass it take the key from the app's Help */
+    onShowShortcuts?: () => void
 }
 
 export interface UseCanvasKeyboardOptions {
@@ -145,6 +149,17 @@ export function useCanvasKeyboard({
         if (e.key === '/' && !isMod) {
             e.preventDefault()
             handlersRef.current.onFocusSearch?.()
+            return
+        }
+
+        // The canvas's keys: ? — where a canvas lists them. The app's Help listens for it on the
+        // window, after this listener: the canvas answers it, and Help never sees it. A modal
+        // open over the canvas keeps it (and Help answers there, as everywhere else).
+        if (e.key === '?' && !isMod && handlersRef.current.onShowShortcuts) {
+            if (document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return
+            e.preventDefault()
+            e.stopPropagation()
+            handlersRef.current.onShowShortcuts()
             return
         }
 
@@ -275,6 +290,15 @@ export function useCanvasKeyboard({
         if (e.key === 'c' && !isMod) {
             e.preventDefault()
             handlersRef.current.onConnectMode?.()
+            return
+        }
+
+        // Rename: F2 — taken only where a canvas renames, so elsewhere the key stays the page's
+        if (e.key === 'F2' && !isMod) {
+            if (handlersRef.current.onRename) {
+                e.preventDefault()
+                handlersRef.current.onRename()
+            }
             return
         }
 

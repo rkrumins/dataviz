@@ -107,6 +107,22 @@ describe('buildTraceView — CFO estate', () => {
     expect(v.outsideView).toBe(1)
     expect(v.visible.has('INTERMEDIATE_T2')).toBe(false)
   })
+
+  it('a build for its lanes alone draws no wires: the same lanes, cards and counts', () => {
+    const e = cfoEstate()
+    const inputs: TraceViewInputs = {
+      model: e.model, focusUrn: 'cfo', layers: e.layers, assignments: e.assignments, viewIsCurated: true,
+      traceExpansion: new Set(['tableau', 'cfo']), showUpstream: true, showDownstream: true, depthUp: 25, depthDown: 25,
+    }
+    const full = buildTraceView(inputs)
+    const lanes = buildTraceView(inputs, { lanesOnly: true })
+    expect(full.wires.length).toBeGreaterThan(0)
+    expect(lanes.wires).toEqual([])
+    expect(lanes.lanes).toEqual(full.lanes)
+    expect(lanes.visible).toEqual(full.visible)
+    expect(lanes.counts).toEqual(full.counts)
+    expect(lanes.outsideView).toBe(full.outsideView)
+  })
 })
 
 describe('lanesToHierarchy — the VISIBLE tree', () => {

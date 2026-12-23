@@ -294,6 +294,8 @@ describe('predicateSentence — every kind, word for word', () => {
         ['description starts with', text('description', 'prefix', 'x'),
             'Anything where description starts with x.'],
         ['tags end with', text('tags', 'suffix', 'y'), 'Anything where tags ends with y.'],
+        ['name by words', text('name', 'fulltext', 'ledg ent'),
+            'Anything where name has words starting with ledg ent.'],
         ['any field', text('any', 'substring', 'z'), 'Anything where any text field contains z.'],
         ['one type', type('dataset'), 'Anything where type is dataset.'],
         ['not these types', { kind: 'entityType', op: 'notIn', values: ['dataset', 'column'] },

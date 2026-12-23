@@ -24,7 +24,7 @@ from sqlalchemy import event
 
 from backend.app.providers.draft_overlay_provider import DraftOverlayProvider
 from backend.app.providers.versioned_branch_provider import VersionedBranchProvider
-from backend.app.services.versioning import db, models
+from backend.app.services.versioning import db, draft_heads, models
 from backend.app.services.versioning.service import GraphVersioningService
 from backend.common.models.graph import EdgeQuery, NodeQuery
 
@@ -295,3 +295,55 @@ async def _run(main_moves_on: bool) -> None:
 @pytest.mark.parametrize("main_moves_on", [False, True], ids=["main_still", "main_moved_on"])
 def test_a_draft_read_from_postgres_reads_a_page_at_a_time_and_reads_like_the_log(main_moves_on):
     asyncio.run(_run(main_moves_on))
+
+
+async def _held_twice() -> None:
+    """A child held through two containment types is one child, read from the draft's heads as from
+    the log: a second type declared containment later, or a legacy copy, leaves such a pair."""
+    await models.create_schema_and_partitions()
+    svc = GraphVersioningService()
+    gid = (await svc.create_graph(data_source_id="ds_" + os.urandom(4).hex(), workspace_id="ws1",
+                                  actor="alice"))["graph_id"]
+    await svc.apply_ops(graph_id=gid, actor="alice", message="seed", containment_edge_types=["CONTAINS"], ops=[
+        _node("P", "Schema", "parent"), _node("Q", "Schema", "middle"), _node("d", "Table", "leaf"),
+        _edge("cPQ", "P", "Q", "CONTAINS"), _edge("cQd", "Q", "d", "CONTAINS")])
+    draft = await svc.open_draft(graph_id=gid, owner="alice")
+    # Written where only CONTAINS is containment; read below where HOLDS is too.
+    await svc.apply_ops(graph_id=gid, branch_id=draft, actor="alice", containment_edge_types=["CONTAINS"],
+                        ops=[_edge("hPQ", "P", "Q", "HOLDS"), _edge("hQd", "Q", "d", "HOLDS")])
+    held = ["CONTAINS", "HOLDS"]
+    pg = VersionedBranchProvider(svc, graph_id=gid, branch_id=draft)
+    pg.set_containment_edge_types(held)
+
+    async def counts():
+        top = (await pg.get_top_level_or_orphan_nodes(limit=10)).nodes
+        page = await pg.get_children_with_edges("P", edge_types=held, limit=10)
+        return {"P's top-level row": next(n for n in top if n.urn == "P").properties["childCount"],
+                "P": (await pg.get_node("P")).properties["childCount"],
+                "Q": (await pg.get_node("Q")).properties["childCount"],
+                "Q's row on P's page": next(c for c in page.children if c.urn == "Q").properties["childCount"]}
+
+    asked = []
+    child_counts = draft_heads.child_counts
+
+    async def counting(*a, **k):
+        asked.append(1)
+        return await child_counts(*a, **k)
+
+    draft_heads.child_counts = counting
+    try:
+        from_heads = await counts()
+        assert len(asked) >= 3, "the draft's heads didn't answer its counts"
+        with _from_the_log():
+            from_log = await counts()
+    finally:
+        draft_heads.child_counts = child_counts
+    one_each = {"P's top-level row": 1, "P": 1, "Q": 1, "Q's row on P's page": 1}
+    assert from_log == one_each, from_log
+    assert from_heads == one_each, from_heads
+    await db.dispose_engine()
+
+
+@pytest.mark.skipif(not os.getenv("GRAPHVER_E2E"), reason="set GRAPHVER_E2E=1 + a live Postgres to run")
+def test_a_draft_read_from_postgres_counts_a_child_held_twice_once():
+    asyncio.run(_held_twice())

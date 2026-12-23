@@ -77,7 +77,7 @@ function scopeKeyOf(viewId: string): { key: string; urns: number } {
     const urns = scope.visibleUrns ?? []
     let h = 0
     for (const u of [...urns].sort()) for (let i = 0; i < u.length; i++) h = (Math.imul(h, 31) + u.charCodeAt(i)) | 0
-    return { key: `${viewId}|${scope.scopeMode}|${urns.length}:${h}`, urns: urns.length }
+    return { key: `${viewId}|${scope.scopeMode}|${scope.maxDepth ?? ''}|${urns.length}:${h}`, urns: urns.length }
 }
 
 export function useCounts(

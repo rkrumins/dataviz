@@ -11,10 +11,10 @@ import type { Predicate, SearchQuery, SearchScope } from '@/types/search'
 
 
 /** The scope a search in ``viewId`` runs in, read now: how wide (the view,
- *  what's on the canvas, the whole data source) and, on the canvas, which
- *  entities. */
+ *  what's on the canvas, the whole data source), on the canvas, which
+ *  entities, and how deep when the canvas on screen asks. */
 export function currentScope(viewId: string): SearchScope {
-    const scopeMode = useSearchStore.getState().scopeMode
+    const { scopeMode, scopeMaxDepth } = useSearchStore.getState()
     // Always attach the canvas's URNs in visible mode, so the server never
     // has to guess them.
     const visibleUrns = scopeMode === 'visible'
@@ -31,6 +31,7 @@ export function currentScope(viewId: string): SearchScope {
         viewId,
         scopeMode,
         ...(visibleUrns ? { visibleUrns } : {}),
+        ...(scopeMaxDepth ? { maxDepth: scopeMaxDepth } : {}),
     }
 }
 

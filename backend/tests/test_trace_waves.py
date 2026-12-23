@@ -62,6 +62,8 @@ def _provider_with_recorder(labels, children):
             parent[k] = par
 
     async def _ro(cypher, params=None, timeout=None, op=None):
+        if op == "helpers.stamp":       # the board helpers' stamp: none here, so chains read as before
+            return _Result([])
         p.recorded.append((op, cypher))
         assert "RETURN n.urn" not in cypher, (
             "membership query issued — buckets come from the urn→label cache"

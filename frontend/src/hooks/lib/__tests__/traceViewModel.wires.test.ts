@@ -14,8 +14,8 @@
  */
 import { describe, it, expect } from 'vitest'
 import { buildTraceView } from '../traceViewModel'
-import { buildLedger, pairKey } from '../traceWireLedger'
-import { cfoEstate } from '@/test/fixtures/traceEstates'
+import { buildLedger, buildTraceWires, pairKey } from '../traceWireLedger'
+import { cfoEstate, coarseCellsEstate, coarseThenFineEstate } from '@/test/fixtures/traceEstates'
 import type { TraceViewInputs, TraceWire } from '../traceViewModel'
 import type { LensWalkModel, LensWalkNode } from '@/components/canvas/context-view/lens/closure-adapter'
 import { buildLensSubgraph, projectLensEdges } from '@/components/canvas/context-view/lens/lens-subgraph'
@@ -376,4 +376,46 @@ describe('buildLedger', () => {
     expect(buildLedger(withDangling).rawCount('ghost', 'aov')).toBe(1)
     expect(buildLedger(withDangling, undefined, raw.filter(x => x.sourceUrn !== 'ghost')).rawCount('ghost', 'aov')).toBe(0)
   })
+})
+
+describe('the ledger behind the wires, built for the pairs they ask about', () => {
+  /** The subgraph as `buildTraceView` builds it: raw edges only. */
+  const subgraphOf = (m: LensWalkModel) => buildLensSubgraph<LensWalkNode>({
+    focusUrn: m.focusUrn, nodes: m.nodes,
+    lineageEdges: m.lineageEdges.filter(e => e.kind !== 'rollup'),
+    containmentEdges: m.containmentEdges,
+  })
+  const cases: Array<[string, LensWalkModel, string[][], Array<ReadonlySet<string> | undefined>]> = [
+    ['raw hops (CFO)', cfoEstate().model,
+      [['tableau', 'INTERMEDIATE_T2', 'REPORTING'], ['tableau', 'cfo', 'aov', 'INTERMEDIATE_T2', 'orders', 'REPORTING', 'rpt', 'rpt.gross'], cfoEstate().model.nodes.map(n => n.urn)],
+      [undefined, new Set<string>()]],
+    ['rollup cells', coarseCellsEstate().model,
+      [['orders', 'dept'], ['orders', 'dept', 'ledger_db'], coarseCellsEstate().model.nodes.map(n => n.urn)],
+      [undefined]],
+    ['cells and raw hops', coarseThenFineEstate().model,
+      [['orders', 'dept'], ['orders', 'dept', 'ledger_db', 'journal', 'balances'], coarseThenFineEstate().model.nodes.map(n => n.urn)],
+      [undefined, new Set([pairKey('orders', 'journal')]), new Set<string>()]],
+  ]
+  for (const [name, m, visibleSets, vouched] of cases) {
+    it(`draws the same wires as the whole ledger: ${name}`, () => {
+      const sg = subgraphOf(m)
+      let drawn = 0
+      for (const shown of visibleSets) {
+        for (const complete of vouched) {
+          const visible = new Set(shown)
+          const asked: Array<{ source: string; target: string }> = []
+          const whole = buildTraceWires({ sg, model: m, visible, ledger: buildLedger(m, complete, sg.lineageEdges) })
+          const lean = buildTraceWires({
+            sg, model: m, visible,
+            ledger: (pairs) => { asked.push(...pairs); return buildLedger(m, complete, sg.lineageEdges, pairs) },
+          })
+          expect(lean).toEqual(whole)
+          drawn += whole.length
+          // Only pairs of cards on screen are asked about.
+          for (const p of asked) expect(visible.has(p.source) && visible.has(p.target)).toBe(true)
+        }
+      }
+      expect(drawn).toBeGreaterThan(0)
+    })
+  }
 })
